@@ -39,7 +39,7 @@ class SerialOutputBuckets {
   constructor({ highWaterBytes = DEFAULT_HIGH_WATER_BYTES, defaultGroupId = DEFAULT_SERIAL_GROUP_ID } = {}) {
     this.defaultGroupId = normalizeGroupId(defaultGroupId);
     this.highWaterBytes = normalizeHighWater(highWaterBytes);
-    // groupId -> { groupId, chunks: Buffer[], byteLength: number }
+    // groupId -> { groupId, chunks: Buffer[], timestamps: object[], byteLength: number }
     // Map 的插入顺序即「该分组第一次入队的顺序」，drain() 沿用这个顺序，
     // 让单分组与多分组下的分发次序都是确定的、可复现的。
     this.buckets = new Map();
@@ -48,7 +48,7 @@ class SerialOutputBuckets {
   // 入队一段字节。返回本分组当前累计待写字节数，以及是否应立刻 flush。
   // shouldFlush 只看**本分组**的水位：一个分组淹没自己的缓冲，不应该连带打断另一个
   // 分组正在正常收数据的节奏。
-  push(groupId, bytes) {
+  push(groupId, bytes, receivedAt = Date.now()) {
     const id = normalizeGroupId(groupId);
     const chunk = toChunk(bytes);
     if (!chunk || chunk.length === 0) {
@@ -56,10 +56,12 @@ class SerialOutputBuckets {
     }
     let bucket = this.buckets.get(id);
     if (!bucket) {
-      bucket = { groupId: id, chunks: [], byteLength: 0 };
+      bucket = { groupId: id, chunks: [], timestamps: [], byteLength: 0 };
       this.buckets.set(id, bucket);
     }
     bucket.chunks.push(chunk);
+    // 时间在入队时确定，不能在窗口恢复后按 drain 时间重建。
+    bucket.timestamps.push({ byteLength: chunk.length, receivedAt: Number.isFinite(receivedAt) ? receivedAt : Date.now() });
     bucket.byteLength += chunk.length;
     return {
       groupId: id,
@@ -69,7 +71,7 @@ class SerialOutputBuckets {
   }
 
   // 取走全部分组的待写字节。每一项严格只含一个分组的字节。
-  // 返回 [{ groupId, buffer, byteLength }]，按首次入队顺序排列；空分组不会出现。
+  // 返回 [{ groupId, buffer, byteLength, timestamps }]，保留各接收块的时间边界。
   drain() {
     if (this.buckets.size === 0) return [];
     const batches = [];
@@ -78,7 +80,8 @@ class SerialOutputBuckets {
       batches.push({
         groupId: bucket.groupId,
         buffer: Buffer.concat(bucket.chunks, bucket.byteLength),
-        byteLength: bucket.byteLength
+        byteLength: bucket.byteLength,
+        timestamps: bucket.timestamps
       });
     }
     this.buckets.clear();
@@ -94,7 +97,8 @@ class SerialOutputBuckets {
     return {
       groupId: id,
       buffer: Buffer.concat(bucket.chunks, bucket.byteLength),
-      byteLength: bucket.byteLength
+      byteLength: bucket.byteLength,
+      timestamps: bucket.timestamps
     };
   }
 

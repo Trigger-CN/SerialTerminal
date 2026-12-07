@@ -368,15 +368,15 @@ test('serial output is batched per animation frame before terminal rendering', (
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
   // 队列改为按 groupId 分桶后，函数签名多了一个带默认值的 groupId。
   // 默认值必须保留：单分组行为要与改造前逐字节一致。
-  assert.match(renderer, /function queueSerialOutput\(bytes, groupId = REGISTRY_DEFAULT_GROUP_ID\)/);
+  assert.match(renderer, /function queueSerialOutput\(bytes, groupId = REGISTRY_DEFAULT_GROUP_ID, receivedAt = Date\.now\(\)\)/);
   assert.match(renderer, /const SERIAL_OUTPUT_MAX_FPS = 30/);
   assert.match(renderer, /SERIAL_OUTPUT_FRAME_MS - \(performance\.now\(\) - lastSerialOutputFlushAt\)/);
   assert.match(renderer, /setTimeout\(\(\) => \{[\s\S]*requestAnimationFrame\(flushSerialOutputQueue\)/);
   // 分桶层自己负责每桶的 Buffer.concat；这里断言渲染层消费的是 drain() 的批次，
   // 且**不再**把整个队列一次 concat —— 那样就把两个分组的字节拼成一批了。
-  assert.match(renderer, /for \(const batch of serialOutputBuckets\.drain\(\)\) \{\s*dispatchSerialBatch\(batch\.groupId, batch\.buffer\);/);
+  assert.match(renderer, /for \(const batch of serialOutputBuckets\.drain\(\)\) \{[\s\S]*?dispatchSerialBatch\(batch\.groupId, batch\.buffer\.subarray\(offset, offset \+ byteLength\), receivedAt\);/);
   assert.doesNotMatch(renderer, /const bytes = Buffer\.concat\(queued\)/);
-  assert.match(renderer, /const buffer = Buffer\.from\(bytes\.buffer, bytes\.byteOffset, bytes\.byteLength\)[\s\S]*?queueSerialOutput\(buffer, groupId\)/);
+  assert.match(renderer, /const buffer = Buffer\.from\(bytes\.buffer, bytes\.byteOffset, bytes\.byteLength\)[\s\S]*?queueSerialOutput\(buffer, groupId, receivedAt\)/);
   assert.match(main, /function queueSerialOutput\(session, data, sessionId\)/);
   assert.match(main, /setImmediate\(flushSerialOutputQueue\)/);
   assert.match(main, /Buffer\.concat\(entries\.map\(entry => entry\.data\), byteCount\)/);
@@ -1308,11 +1308,11 @@ test('log hot path reuses buffers, batch timestamps, and compiled regexes', () =
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
 
   // A：同一段字节只包装一次 Buffer 并复用给终端队列；入队时必须带上它所属的分组。
-  assert.match(renderer, /const buffer = Buffer\.from\(bytes\.buffer, bytes\.byteOffset, bytes\.byteLength\)[\s\S]*?queueSerialOutput\(buffer, groupId\)/);
+  assert.match(renderer, /const buffer = Buffer\.from\(bytes\.buffer, bytes\.byteOffset, bytes\.byteLength\)[\s\S]*?queueSerialOutput\(buffer, groupId, receivedAt\)/);
 
-  // B：每个刷新批次只计算一次时间戳，逐行复用
+  // B：刷新批次使用保存的接收时间，不把后台积压日志重打成恢复时间
   assert.match(renderer, /function formatTimestamp\(now = new Date\(\)\)/);
-  assert.match(renderer, /currentBatchTimestamp = formatTimestamp\(\);/);
+  assert.match(renderer, /currentBatchTimestamp = formatTimestamp\(new Date\(receivedAt\)\);/);
   assert.match(renderer, /currentBatchTimestamp = null;/);
   assert.match(renderer, /currentBatchTimestamp \|\| formatTimestamp\(\)/);
 

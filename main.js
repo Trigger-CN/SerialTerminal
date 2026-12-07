@@ -3217,7 +3217,8 @@ function flushSerialOutputQueue() {
         bytes: new Uint8Array(bytes),
         sessionId: bucketSessionId,
         groupId: session.groupId,
-        receivedAt
+        receivedAt,
+        timestamps: entries.map(entry => ({ byteLength: entry.data.length, receivedAt: entry.receivedAt }))
       });
     }
   }

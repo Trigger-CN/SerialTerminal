@@ -625,13 +625,14 @@ echoSentDataFilterCb?.addEventListener('change', (e) => {
 });
 
 let currentBatchTimestamp = null;
+let currentBatchReceivedAt = null;
 
 // 每批日志只计算一次时间戳字符串，逐行复用；未传入时按当前时间即时生成。
 function formatTimestamp(now = new Date()) {
     return now.toLocaleTimeString('en-GB', { hour12: false }) + '.' + String(now.getMilliseconds()).padStart(3, '0');
 }
 
-function getPrefix(groupId = REGISTRY_DEFAULT_GROUP_ID) {
+function getPrefix(groupId = REGISTRY_DEFAULT_GROUP_ID, receivedAt = null) {
     let s = '';
     const reset = '\x1b[0m';
     const state = groupState(groupId);
@@ -640,7 +641,8 @@ function getPrefix(groupId = REGISTRY_DEFAULT_GROUP_ID) {
     const prefs = getGroupDisplayPrefs(groupId);
     
     if (prefs.showTimestamp) {
-        const time = currentBatchTimestamp || formatTimestamp();
+        const time = Number.isFinite(receivedAt) && receivedAt !== currentBatchReceivedAt
+            ? formatTimestamp(new Date(receivedAt)) : currentBatchTimestamp || formatTimestamp();
         const color = hexToAnsi(timestampColor);
         s += `${color}[${time}]${reset} `;
     }
@@ -653,11 +655,13 @@ function getPrefix(groupId = REGISTRY_DEFAULT_GROUP_ID) {
     return s;
 }
 
-function getLogPrefix(groupId = REGISTRY_DEFAULT_GROUP_ID) {
+function getLogPrefix(groupId = REGISTRY_DEFAULT_GROUP_ID, receivedAt = null) {
     let s = '';
     const state = groupState(groupId);
     if (logIncludeTimestamp) {
-        s += `[${currentBatchTimestamp || formatTimestamp()}] `;
+        const time = Number.isFinite(receivedAt) && receivedAt !== currentBatchReceivedAt
+            ? formatTimestamp(new Date(receivedAt)) : currentBatchTimestamp || formatTimestamp();
+        s += `[${time}] `;
     }
     if (logIncludeLineNumbers) {
         s += `[${String(state.logLineCounter).padStart(4, '0')}] `;
@@ -1016,7 +1020,11 @@ function flushSerialOutputQueue() {
     // 每个批次只含一个分组的字节。这一条由 SerialOutputBuckets 保证，
     // 消费侧不得再把多个批次合并——那正是改造前串流的成因。
     for (const batch of serialOutputBuckets.drain()) {
-        dispatchSerialBatch(batch.groupId, batch.buffer);
+        let offset = 0;
+        for (const { byteLength, receivedAt } of batch.timestamps) {
+            dispatchSerialBatch(batch.groupId, batch.buffer.subarray(offset, offset + byteLength), receivedAt);
+            offset += byteLength;
+        }
     }
     if (serialOutputBuckets.hasPending() && !serialOutputFlushScheduled) {
         scheduleSerialOutputFlush();
@@ -1024,24 +1032,26 @@ function flushSerialOutputQueue() {
 }
 
 // 把一个分组的字节送进它自己的终端与日志。
-function dispatchSerialBatch(groupId, bytes) {
+function dispatchSerialBatch(groupId, bytes, receivedAt = Date.now()) {
     const id = resolveSerialGroupId(groupId);
     const runtime = serialRuntimes.get(id);
     if (!runtime || !bytes || !bytes.length) return;
-    currentBatchTimestamp = formatTimestamp();
+    currentBatchReceivedAt = receivedAt;
+    currentBatchTimestamp = formatTimestamp(new Date(receivedAt));
     try {
         // 触发源是**本批字节**，触发后的回发也必须回到这个分组，不能回 activeGroupId。
         processQuickSendAutoTriggers(bytes, id);
         // 显示模式必须按**本批字节所属分组**读：否则两个分组只能是同一种显示模式，
         // A 组设成 HEX 会把 B 组的文本输出也变成 HEX。
         if (getGroupDisplay(id).receiveDisplayMode === 'hex') {
-            getHexFormatter(id).push(bytes);
+            getHexFormatter(id).push(bytes, receivedAt);
         } else {
             if (!getTextDecoder(id)) createTextDecoder(id);
             const text = getTextDecoder(id).write(bytes);
-            if (text) writeTextLines(id, runtime.dataParser.parse(text));
+            if (text) writeTextLines(id, runtime.dataParser.parse(text, receivedAt));
         }
     } finally {
+        currentBatchReceivedAt = null;
         currentBatchTimestamp = null;
     }
 }
@@ -1056,8 +1066,8 @@ function flushPendingSerialOutput() {
 }
 
 // groupId 默认值保证单分组行为与改造前一致。
-function queueSerialOutput(bytes, groupId = REGISTRY_DEFAULT_GROUP_ID) {
-    const result = serialOutputBuckets.push(groupId, bytes);
+function queueSerialOutput(bytes, groupId = REGISTRY_DEFAULT_GROUP_ID, receivedAt = Date.now()) {
+    const result = serialOutputBuckets.push(groupId, bytes, receivedAt);
     if (result.shouldFlush) {
         flushPendingSerialOutput();
         return;
@@ -1073,7 +1083,7 @@ function writeTextLines(groupId, lines) {
         const globalMatches = collectGlobalHighlightMatches(line.text);
         return {
             ...line,
-            logPrefix: getLogPrefix(id),
+            logPrefix: getLogPrefix(id, line.receivedAt),
             globalMatches,
             highlighted: applyHighlighting(line.text, null, globalMatches)
         };
@@ -1110,8 +1120,8 @@ function writeHexLines(groupId, lines) {
     if (!runtime || !lines.length) return;
     const formattedLines = lines.map(line => ({
         text: line.output.replace(/\r?\n$/, ''),
-        prefix: getPrefix(id),
-        logPrefix: getLogPrefix(id),
+        prefix: getPrefix(id, line.receivedAt),
+        logPrefix: getLogPrefix(id, line.receivedAt),
         globalMatches: null,
         highlighted: ''
     }));
@@ -1947,7 +1957,7 @@ function createSerialRuntime(groupId) {
     bindTerminalWheel(term, container);
 
     // 每个分组自己的行解析器，行号只能记进它自己的分组上下文。
-    const dataParser = new SerialDataParser({ prefixProvider: () => getPrefix(groupId) });
+    const dataParser = new SerialDataParser({ prefixProvider: receivedAt => getPrefix(groupId, receivedAt) });
 
     return {
         groupId,
@@ -7500,8 +7510,19 @@ ipcRenderer.on('serial-output-bytes', (event, payload = {}) => {
     // 图表页同样按分组各一份：取本组自己的图表页，不再限定激活分组。
     // 未激活分组的图表在后台继续收数据，切回去时曲线才是连续的。
     chartTabsStore.getList(groupId).forEach(tab => tab.stream?.write(buffer, receivedAt));
-    // 复用同一个 Buffer 视图，避免为同一段字节重复包装。
-    queueSerialOutput(buffer, groupId);
+    // 主进程可能在同一轮合并多次接收；保持各字节段的时间，不按恢复上屏时间重打。
+    const timestamps = payload.timestamps;
+    if (Array.isArray(timestamps) && timestamps.length && timestamps.every(item =>
+        item && Number.isSafeInteger(item.byteLength) && item.byteLength > 0 && Number.isFinite(item.receivedAt)
+    ) && timestamps.reduce((total, item) => total + item.byteLength, 0) === buffer.length) {
+        let offset = 0;
+        for (const item of timestamps) {
+            queueSerialOutput(buffer.subarray(offset, offset + item.byteLength), groupId, item.receivedAt);
+            offset += item.byteLength;
+        }
+    } else {
+        queueSerialOutput(buffer, groupId, receivedAt);
+    }
 });
 ipcRenderer.on('serial-error', (event, err, meta = {}) => {
     const groupId = resolveSerialGroupId(meta?.groupId);

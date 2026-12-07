@@ -24,14 +24,16 @@ class SerialDataParser {
     this.groupId = groupId;
     this.incomingBuffer = '';
     this.isNewLine = true;
+    this.incomingReceivedAt = null;
   }
 
-  parse(data) {
+  parse(data, receivedAt = Date.now()) {
     if (!data) return [];
 
     // incomingBuffer 中已保留的尾部不含任何分隔符，因此只需从新增数据的起点继续扫描，
     // 避免每次 flush 都重新 split 整个增长中的缓冲。
     const scanFrom = this.incomingBuffer.length;
+    if (!this.incomingBuffer) this.incomingReceivedAt = receivedAt;
     this.incomingBuffer += data;
     const buffer = this.incomingBuffer;
 
@@ -43,10 +45,12 @@ class SerialDataParser {
       lines.push({
         text: buffer.slice(cursor, match.index),
         delimiter: match[0],
-        prefix: this.isNewLine ? this.prefixProvider() : ''
+        receivedAt: this.incomingReceivedAt,
+        prefix: this.isNewLine ? this.prefixProvider(this.incomingReceivedAt) : ''
       });
       this.isNewLine = true; // After delimiter, next line is new
       cursor = match.index + match[0].length;
+      this.incomingReceivedAt = receivedAt;
     }
 
     if (!lines.length) {
@@ -54,14 +58,17 @@ class SerialDataParser {
         const lineContent = buffer;
         this.incomingBuffer = '';
 
-        const prefix = this.isNewLine ? this.prefixProvider() : '';
+        const lineReceivedAt = this.incomingReceivedAt;
+        this.incomingReceivedAt = null;
+        const prefix = this.isNewLine ? this.prefixProvider(lineReceivedAt) : '';
         this.isNewLine = false; // Next chunk is continuation
-        return [{ text: lineContent, delimiter: '', prefix }];
+        return [{ text: lineContent, delimiter: '', prefix, receivedAt: lineReceivedAt }];
       }
       return [];
     }
 
     this.incomingBuffer = buffer.slice(cursor);
+    if (!this.incomingBuffer) this.incomingReceivedAt = null;
     return lines;
   }
 
@@ -70,15 +77,18 @@ class SerialDataParser {
     const line = {
       text: this.incomingBuffer,
       delimiter: '',
-      prefix: this.isNewLine ? this.prefixProvider() : ''
+      receivedAt: this.incomingReceivedAt,
+      prefix: this.isNewLine ? this.prefixProvider(this.incomingReceivedAt) : ''
     };
     this.incomingBuffer = '';
+    this.incomingReceivedAt = null;
     this.isNewLine = false;
     return [line];
   }
 
   reset() {
     this.incomingBuffer = '';
+    this.incomingReceivedAt = null;
     this.isNewLine = true;
   }
 }

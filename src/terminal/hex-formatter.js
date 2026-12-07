@@ -45,6 +45,7 @@ class HexStreamFormatter {
     this.onLines = typeof onLines === 'function' ? onLines : null;
     this.offset = 0;
     this.pendingBytes = [];
+    this.pendingReceivedAt = null;
     this.idleTimer = null;
   }
 
@@ -52,10 +53,11 @@ class HexStreamFormatter {
     this.options = normalizeOptions({ ...this.options, ...options });
   }
 
-  push(bytes) {
+  push(bytes, receivedAt = Date.now()) {
     const incoming = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes || []);
     if (!incoming.length) return [];
     this.cancelIdleFlush();
+    const pendingLength = this.pendingBytes.length;
     const combined = new Uint8Array(this.pendingBytes.length + incoming.length);
     combined.set(this.pendingBytes);
     combined.set(incoming, this.pendingBytes.length);
@@ -63,11 +65,15 @@ class HexStreamFormatter {
     let consumed = 0;
     while (combined.length - consumed >= this.options.bytesPerLine) {
       const lineBytes = combined.subarray(consumed, consumed + this.options.bytesPerLine);
-      lines.push(formatHexLine(this.offset, lineBytes, this.options));
+      const line = formatHexLine(this.offset, lineBytes, this.options);
+      line.receivedAt = consumed < pendingLength ? this.pendingReceivedAt : receivedAt;
+      lines.push(line);
       this.offset += lineBytes.length;
       consumed += lineBytes.length;
     }
     this.pendingBytes = Array.from(combined.subarray(consumed));
+    this.pendingReceivedAt = this.pendingBytes.length
+      ? (consumed < pendingLength ? this.pendingReceivedAt : receivedAt) : null;
     this.emit(lines);
     if (this.pendingBytes.length) {
       if (this.options.idleFlushMs === 0) {
@@ -81,6 +87,8 @@ class HexStreamFormatter {
   takeLine(length) {
     const bytes = this.pendingBytes.splice(0, length);
     const line = formatHexLine(this.offset, bytes, this.options);
+    line.receivedAt = this.pendingReceivedAt;
+    if (!this.pendingBytes.length) this.pendingReceivedAt = null;
     this.offset += bytes.length;
     return line;
   }
@@ -97,6 +105,7 @@ class HexStreamFormatter {
     if (flush) this.flush();
     this.cancelIdleFlush();
     this.pendingBytes = [];
+    this.pendingReceivedAt = null;
     if (resetOffset) this.offset = 0;
   }
 
@@ -112,6 +121,7 @@ class HexStreamFormatter {
   dispose() {
     this.cancelIdleFlush();
     this.pendingBytes = [];
+    this.pendingReceivedAt = null;
   }
 }
 
