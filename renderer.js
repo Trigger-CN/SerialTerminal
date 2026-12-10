@@ -728,6 +728,7 @@ function collectGlobalHighlightMatches(text) {
 function applyHighlighting(text, filterRegex = null, globalMatches = null) {
     if (!text) return text;
     const matches = (globalMatches || collectGlobalHighlightMatches(text)).map(match => ({ ...match }));
+    const filterMatches = [];
 
     // Apply filter regex highlight
     if (filterRegex) {
@@ -746,10 +747,9 @@ function applyHighlighting(text, filterRegex = null, globalMatches = null) {
                     re.lastIndex++;
                     continue;
                 }
-                matches.push({
+                filterMatches.push({
                     start: match.index,
-                    end: match.index + match[0].length,
-                    isFilterMatch: true
+                    end: match.index + match[0].length
                 });
             }
         } catch (e) {
@@ -757,12 +757,12 @@ function applyHighlighting(text, filterRegex = null, globalMatches = null) {
         }
     }
 
-    if (matches.length === 0) return text;
+    if (matches.length === 0 && filterMatches.length === 0) return text;
 
     // Sort matches by start index
     matches.sort((a, b) => a.start - b.start);
 
-    // Merge overlapping matches (prioritizing filter match)
+    // 全局规则沿用原有重叠优先级；过滤只叠加背景和粗体，不参与文字颜色合并。
     const mergedMatches = [];
     let currentMatch = matches[0];
 
@@ -771,42 +771,33 @@ function applyHighlighting(text, filterRegex = null, globalMatches = null) {
         if (nextMatch.start < currentMatch.end) {
             // Overlap detected
             currentMatch.end = Math.max(currentMatch.end, nextMatch.end);
-            // If any of the overlapping matches is a filter match, mark the merged block as filter match
-            if (nextMatch.isFilterMatch) {
-                currentMatch.isFilterMatch = true;
-            } else if (!currentMatch.isFilterMatch && nextMatch.color) {
-                // Only overwrite color if current match is not a filter match
-                currentMatch.color = nextMatch.color;
-            }
+            if (nextMatch.color) currentMatch.color = nextMatch.color;
         } else {
             mergedMatches.push(currentMatch);
             currentMatch = nextMatch;
         }
     }
-    mergedMatches.push(currentMatch);
+    if (currentMatch) mergedMatches.push(currentMatch);
 
     let result = '';
-    let lastIndex = 0;
-
-    for (const m of mergedMatches) {
-        if (m.start < lastIndex) continue; 
-        
-        result += text.substring(lastIndex, m.start);
-        
-        // \x1b[48;5;236m is a dark gray background. \x1b[1m is bold.
-        if (m.isFilterMatch) {
-            result += hexToAnsiBackground(highlightColors.filter.background)
-                + hexToAnsi(highlightColors.filter.foreground)
-                + '\x1b[1m' + text.substring(m.start, m.end) + '\x1b[0m';
-        } else {
-            // Normal highlight rule
-            result += hexToAnsi(m.color) + text.substring(m.start, m.end) + '\x1b[0m';
-        }
-        
-        lastIndex = m.end;
+    let cursor = 0;
+    let globalIndex = 0;
+    let filterIndex = 0;
+    while (cursor < text.length) {
+        while (globalIndex < mergedMatches.length && mergedMatches[globalIndex].end <= cursor) globalIndex++;
+        while (filterIndex < filterMatches.length && filterMatches[filterIndex].end <= cursor) filterIndex++;
+        const globalMatch = mergedMatches[globalIndex];
+        const filterMatch = filterMatches[filterIndex];
+        const inGlobal = globalMatch && globalMatch.start <= cursor;
+        const inFilter = filterMatch && filterMatch.start <= cursor;
+        const end = Math.min(text.length,
+            globalMatch ? (inGlobal ? globalMatch.end : globalMatch.start) : text.length,
+            filterMatch ? (inFilter ? filterMatch.end : filterMatch.start) : text.length);
+        const style = (inGlobal ? hexToAnsi(globalMatch.color) : '')
+            + (inFilter ? hexToAnsiBackground(highlightColors.filter.background) + '\x1b[1m' : '');
+        result += style + text.substring(cursor, end) + (style ? '\x1b[0m' : '');
+        cursor = end;
     }
-    
-    result += text.substring(lastIndex);
     return result;
 }
 

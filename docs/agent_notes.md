@@ -4,6 +4,8 @@
 
 ## 0. 当前状态快照（维护入口）
 
+- **过滤匹配保留全局文字颜色**：过滤页匹配文本只叠加 `highlightColors.filter.background` 背景和 ANSI 粗体，不再使用 `filter.foreground` 覆盖文字。全局规则先按原有重叠优先级合并，再按全局颜色与过滤范围边界分段渲染；匹配跨越多种颜色时保留各段原色，未命中全局规则的文字不强设前景色，过滤背景不会扩展到整段全局规则。设置页移除失效的“过滤高亮文字”控件及绑定；旧配置字段仍可读取但不参与过滤渲染，不改 schema/依赖。新增6项真实函数VM/设置回归，专项 **67/67**、根 **846/846**、0 skipped，renderer/preferences语法、renderer模块加载、diff check通过（Node20.16.0）；未启动应用或截图，实际外观留给用户手测。
+
 - **后台缓存恢复时间戳修复**：`serial-output-bytes` 的接收时间原来仅用于图表；renderer 分桶合并字节后，`dispatchSerialBatch()` 使用恢复时的当前时间，导致后台积压日志被统一重打时间。现在 main IPC 附带每段字节的 `byteLength/receivedAt`，renderer 分桶保留时间边界并按段解码/解析；文本 parser 为半行保存行首接收时间，HEX formatter 为待补齐/idle flush 保存首字节时间，主终端、过滤终端与文件前缀共用相同接收时间。普通同批行继续复用格式化时间字符串；旧/非法 IPC 时间段回退到 payload 接收时间。保持按组隔离、原有水位/回滚裁剪/xterm 分批写入，不解析设备内嵌时间、不改 schema/依赖或真实配置。新增7项生产函数 VM/真实 parser、decoder 回归，覆盖主进程合包、后台延迟恢复、跨批半行、双组、HEX延迟输出、IPC边界及清空/reset；专项 **101/101**、根 **840/840**、0 skipped，Node20.16.0，语法/module-load/diff check通过。未启动应用/截图，实际最小化/遮挡恢复和串口硬件留给用户手测；Node22发布CI未运行。
 
 - **滚轮行数设置修复**：配置保存/下发原本正常，但新串口组漏绑滚轮，Shell 普通回滚没有接入；旧监听放在 xterm 根元素，也未统一隔离内部滚动处理。现每个 `createSerialRuntime()` 在 `term.open()` 后通过 `bindTerminalWheel(term, container)` 绑定各自外层容器 capture，默认组不再额外绑定；过滤终端复用同路。处理有效纵向事件时阻止默认行为和继续传播，按方向滚动当前 `mouseWheelScrollLines`，0/非有限 delta 不滚动。Shell 普通 buffer 且无鼠标跟踪时及文本模式复用此路径；非文本模式的鼠标报告/备用屏交给 xterm，保留 vim/tmux 协议。`applyConfig()` 用共享整数规则（1–50，默认3），已有终端即时读取新值，不需重建或重连。新增6项行为回归：双组构造/独立目标、动态设置、方向、无效事件和Shell模式，专项 **67/67**、根 **833/833**、0 skipped，renderer语法/module-load/diff check通过（Node20.16.0）。未启动应用/截图或修改真实配置，真实滚轮硬件体验待用户手测；未改schema/依赖。

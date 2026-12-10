@@ -957,7 +957,7 @@ test('preferences configure search, filter, and selection highlight colors', () 
   ['search', 'filter', 'selection'].forEach(type => {
     const prefix = `${type}Highlight`;
     assert.match(html, new RegExp(`id="${prefix}Background"`));
-    assert.match(html, new RegExp(`id="${prefix}Foreground"`));
+    if (type !== 'filter') assert.match(html, new RegExp(`id="${prefix}Foreground"`));
   });
   assert.match(preferences, /highlightColors:\s*\{[\s\S]*search:[\s\S]*filter:[\s\S]*selection:/);
   assert.match(main, /for \(const type of \['search', 'filter', 'selection'\]\)/);
@@ -974,7 +974,8 @@ test('preferences configure search, filter, and selection highlight colors', () 
   assert.match(renderer, /target\.term\.clearSelection\?\.\(\);\s*decorateActiveSearchMatch\(target\.term, match\)/);
   assert.doesNotMatch(renderer, /target\.term\.select\(match\.column, match\.line, match\.length\)/);
   assert.match(renderer, /hexToAnsiBackground\(highlightColors\.filter\.background\)/);
-  assert.match(renderer, /hexToAnsi\(highlightColors\.filter\.foreground\)/);
+  assert.doesNotMatch(renderer, /hexToAnsi\(highlightColors\.filter\.foreground\)/);
+  assert.doesNotMatch(html, /id="filterHighlightForeground"/);
 });
 
 test('welcome guide is shown once for each installed version', () => {

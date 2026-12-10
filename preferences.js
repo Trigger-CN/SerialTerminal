@@ -54,7 +54,6 @@ const elements = {
   searchHighlightBackground: document.getElementById('searchHighlightBackground'),
   searchHighlightForeground: document.getElementById('searchHighlightForeground'),
   filterHighlightBackground: document.getElementById('filterHighlightBackground'),
-  filterHighlightForeground: document.getElementById('filterHighlightForeground'),
   selectionHighlightBackground: document.getElementById('selectionHighlightBackground'),
   selectionHighlightForeground: document.getElementById('selectionHighlightForeground'),
 
@@ -488,11 +487,10 @@ async function init() {
   elements.searchHighlightBackground.value = highlightColors.search?.background || '#f5d90a';
   elements.searchHighlightForeground.value = highlightColors.search?.foreground || '#000000';
   elements.filterHighlightBackground.value = highlightColors.filter?.background || '#535353';
-  elements.filterHighlightForeground.value = highlightColors.filter?.foreground || '#ffffff';
   elements.selectionHighlightBackground.value = highlightColors.selection?.background || '#073ca8';
   elements.selectionHighlightForeground.value = highlightColors.selection?.foreground || '#ffffff';
   [elements.searchHighlightBackground, elements.searchHighlightForeground, elements.filterHighlightBackground,
-    elements.filterHighlightForeground, elements.selectionHighlightBackground, elements.selectionHighlightForeground]
+    elements.selectionHighlightBackground, elements.selectionHighlightForeground]
     .forEach(input => document.getElementById(`${input.id}-hex`).textContent = input.value);
   
   elements.scrollbackLimit.value = String(normalizeIntegerSetting(config.scrollbackLimit, 'scrollbackLimit'));
@@ -761,7 +759,7 @@ elements.terminalWallpaperOverlay.oninput = () => {
 elements.timestampColor.oninput = (e) => elements.timestampColorHex.textContent = e.target.value;
 elements.lineNoColor.oninput = (e) => elements.lineNoColorHex.textContent = e.target.value;
 [elements.searchHighlightBackground, elements.searchHighlightForeground, elements.filterHighlightBackground,
-  elements.filterHighlightForeground, elements.selectionHighlightBackground, elements.selectionHighlightForeground]
+  elements.selectionHighlightBackground, elements.selectionHighlightForeground]
   .forEach(input => input.oninput = () => document.getElementById(`${input.id}-hex`).textContent = input.value);
 elements.hexIdleFlushMs.onchange = () => {
     elements.hexIdleFlushMs.value = String(normalizeHexDisplaySettings({
@@ -843,7 +841,7 @@ elements.saveBtn.onclick = async () => {
     lineNoColor: elements.lineNoColor.value,
     highlightColors: {
       search: { background: elements.searchHighlightBackground.value, foreground: elements.searchHighlightForeground.value },
-      filter: { background: elements.filterHighlightBackground.value, foreground: elements.filterHighlightForeground.value },
+      filter: { background: elements.filterHighlightBackground.value },
       selection: { background: elements.selectionHighlightBackground.value, foreground: elements.selectionHighlightForeground.value }
     },
     scrollbackLimit: normalizeIntegerSetting(elements.scrollbackLimit.value, 'scrollbackLimit'),
