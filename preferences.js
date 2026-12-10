@@ -280,7 +280,8 @@ function populateLanguageOptions() {
         ['zh-TW', tr('languages.zhTW')],
         ['fr', tr('languages.fr')],
         ['ru', tr('languages.ru')],
-        ['de', tr('languages.de')]
+        ['de', tr('languages.de')],
+        ['ja', tr('languages.ja')]
     ];
 
     elements.languageSelect.innerHTML = '';

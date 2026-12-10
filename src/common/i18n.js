@@ -844,6 +844,11 @@ for (const [language, values] of Object.entries(tabCloseTranslations)) {
   Object.assign(translations[language].main, values);
 }
 
+translations.ja = require('./locales/ja');
+for (const values of Object.values(translations)) {
+  values.languages.ja = '日本語';
+}
+
 // 默认语言：未显式配置或配置了未知语言时使用简体中文。
 // 保持为单一常量，避免主进程与渲染进程各自硬编码兜底值。
 const DEFAULT_LANGUAGE = 'zh-CN';

@@ -129,3 +129,32 @@ test('shell context menu labels never expose translation keys', () => {
   assert.equal(t('zh-CN', 'main.contextRestartShell'), '重启 Shell');
   assert.equal(t('zh-CN', 'main.contextCloseShellTab'), '关闭 Shell 标签页');
 });
+
+test('Japanese resolves interface text and interpolation from its own complete dictionary', () => {
+  const japanese = require('../src/common/locales/ja');
+  assert.equal(translations.ja, japanese);
+  assert.equal(getLanguage('ja'), 'ja');
+  assert.equal(t('ja', 'main.connect'), '接続');
+  assert.equal(t('ja', 'prefs.saveApply'), '保存して適用');
+  assert.equal(t('ja', 'main.bytesSent', { count: 12 }), '12 バイト送信しました');
+  assert.equal(t('ja', 'main.confirmCloseTab', { title: 'COM2' }), 'タブ「COM2」を閉じますか？');
+  assert.match(t('ja', 'updateDialog.versionAvailable', { version: '1.2.3' }), /1\.2\.3/);
+  assert.match(t('ja', 'main.chartParsingGuideRegexText'), /名前付きキャプチャ/);
+  for (const language of Object.keys(translations)) assert.equal(t(language, 'languages.ja'), '日本語');
+});
+
+test('language selector offers Japanese once and keeps existing languages', () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(root, 'preferences.js'), 'utf8');
+  const start = source.indexOf('function populateLanguageOptions(');
+  const fn = source.slice(start, source.indexOf('\n}', start) + 2);
+  const options = [];
+  const select = { set innerHTML(_value) { options.length = 0; }, appendChild: option => options.push(option) };
+  const context = vm.createContext({ elements: { languageSelect: select },
+    document: { createElement: () => ({}) }, tr: key => t('ja', key) });
+  vm.runInContext(fn, context);
+  context.populateLanguageOptions();
+  context.populateLanguageOptions();
+  assert.deepEqual(options.map(option => option.value).sort(), Object.keys(translations).sort());
+  assert.equal(options.find(option => option.value === 'ja').textContent, '日本語');
+});

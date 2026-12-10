@@ -242,6 +242,7 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 - Français
 - Русский
 - Deutsch
+- 日本語
 
 主界面、设置窗口、输入区、右键菜单和更新提示均支持多语言文案。
 
