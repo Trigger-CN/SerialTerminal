@@ -88,6 +88,7 @@ test('duplicate opening is rejected without changing claims; cancellation closes
   await assert.rejects(f.connect('default','COM_B'), /already in progress/);
   assert.equal(f.run("serialPortClaims.ownerOf('COM_A')"),'default');
   assert.equal(f.run("serialPortClaims.ownerOf('COM_B')"),null);
+  await f.waitForPort();
   f.listeners['disconnect-serial']({}, {groupId:'default'});
   assert.equal(f.run("serialPortClaims.ownerOf('COM_A')"),'default');
   f.ports[0].finishOpen(null);
@@ -98,6 +99,7 @@ test('duplicate opening is rejected without changing claims; cancellation closes
 
 test('open failure releases claim for the next connection', async () => {
   const f=createFixture(); f.deferOpen(true); const pending=f.connect('default','COM_A');
+  await f.waitForPort();
   f.ports[0].finishOpen(new Error('open failed')); await assert.rejects(pending);
   assert.equal(f.run('serialPortClaims.size()'),0);
 });

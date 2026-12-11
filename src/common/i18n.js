@@ -849,6 +849,41 @@ for (const values of Object.values(translations)) {
   values.languages.ja = '日本語';
 }
 
+const codecEnglish = {
+  title: 'Log decoder', plain: 'Plain text (no log decoder)', enabled: 'Enable', disabled: 'disabled', import: 'Import decoder.json',
+  firmwarePath: 'Firmware ELF or token CSV path', executable: 'Python / decoder executable (blank: manifest default)', browse: 'Browse', format: 'Resource format',
+  apply: 'Apply to this group', openFile: 'View log file', export: 'Decode and export file', preview: 'Decoded log preview',
+  scope: 'Receive only. HEX, raw recording, charts and send triggers keep using the original bytes.',
+  executionWarning: 'Custom decoders run local code with your user permissions. Only import trusted adapters.',
+  firmwareUnknown: 'Device firmware match is unknown. Select ELF/CSV from the same firmware build.',
+  reservedId: 'This ID is reserved for a built-in decoder.', applied: 'Decoder applied', failed: 'Decoder failed',
+  running: 'Decoding', cancelled: 'Cancelled', completed: 'Completed', fallback: 'Completed with original-byte fallback',
+  previewLimit: 'Preview limited to 1 MiB; export contains the full result'
+};
+for (const values of Object.values(translations)) values.codec = { ...codecEnglish };
+Object.assign(translations['zh-CN'].codec, {
+  title: '日志解码器', plain: '普通文本（不启用日志解码）', enabled: '启用', disabled: '已禁用', import: '导入 decoder.json',
+  firmwarePath: '固件 ELF 或 token CSV 路径', executable: 'Python / 解码程序（留空使用描述符默认值）', browse: '浏览', format: '资源格式',
+  apply: '应用到此串口组', openFile: '查看日志文件', export: '解码并导出文件', preview: '解码日志预览',
+  scope: '仅影响接收文本。HEX、原始记录、图表及自动发送触发仍使用原始字节。',
+  executionWarning: '自定义解码器会以当前用户权限执行本地代码，请仅导入可信适配器。',
+  firmwareUnknown: '尚未验证设备固件匹配关系，请选择同一次固件构建的 ELF / CSV。',
+  reservedId: '此 ID 为内置解码器保留。', applied: '已应用解码器', failed: '解码失败',
+  running: '正在解码', cancelled: '已取消', completed: '已完成', fallback: '已完成（部分回退为原始数据）',
+  previewLimit: '仅预览前 1 MiB，导出文件包含完整结果'
+});
+Object.assign(translations['zh-TW'].codec, {
+  title: '日誌解碼器', plain: '一般文字（停用日誌解碼）', enabled: '啟用', disabled: '已停用', import: '匯入 decoder.json',
+  firmwarePath: '韌體 ELF 或 token CSV 路徑', executable: 'Python / 解碼程式（留空使用預設值）', browse: '瀏覽', format: '資源格式',
+  apply: '套用到此串口組', openFile: '檢視日誌檔案', export: '解碼並匯出檔案', preview: '解碼日誌預覽',
+  scope: '僅影響接收文字。HEX、原始記錄、圖表及自動傳送觸發仍使用原始位元組。',
+  executionWarning: '自訂解碼器會以目前使用者權限執行本機程式碼，請僅匯入可信任的適配器。',
+  firmwareUnknown: '尚未驗證裝置韌體是否匹配，請選取同一次韌體建置的 ELF / CSV。',
+  reservedId: '此 ID 保留給內建解碼器。', applied: '已套用解碼器', failed: '解碼失敗',
+  running: '正在解碼', cancelled: '已取消', completed: '已完成', fallback: '已完成（部分回退為原始資料）',
+  previewLimit: '僅預覽前 1 MiB，匯出檔案包含完整結果'
+});
+
 // 默认语言：未显式配置或配置了未知语言时使用简体中文。
 // 保持为单一常量，避免主进程与渲染进程各自硬编码兜底值。
 const DEFAULT_LANGUAGE = 'zh-CN';

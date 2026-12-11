@@ -14,6 +14,7 @@
 //
 // 本模块不碰文件系统、不碰 Electron，因此可以直接在 Node 里断言。
 
+const { normalizeReceiveCodec } = require('../log-codecs/config');
 const SERIAL_GROUPS_CONFIG_VERSION = 15;
 // 与 main.js 的 DEFAULT_SERIAL_GROUP_ID 必须一致：日志目录与 IPC 都用这个值。
 const MIGRATED_DEFAULT_GROUP_ID = 'default';
@@ -218,6 +219,7 @@ function normalizeSerialGroup(group, index, fallbackOptions) {
     // followPort 表示「标题跟随串口端口」。默认开启，仅在 source 明确写过该键时保留其值。
     followPort: typeof source.followPort === 'boolean' ? source.followPort : undefined,
     serialOptions: normalizeGroupSerialOptions(source.serialOptions, fallbackOptions),
+    ...(source.receiveCodec ? { receiveCodec: normalizeReceiveCodec(source.receiveCodec) } : {}),
     ...(uiPrefs ? { uiPrefs } : {}),
     filterTabs: Array.isArray(source.filterTabs) ? source.filterTabs : [],
     chartTabs: Array.isArray(source.chartTabs) ? source.chartTabs : [],

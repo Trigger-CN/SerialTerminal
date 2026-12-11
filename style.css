@@ -3842,3 +3842,26 @@ input[type="color"] {
 .layout-gutter[data-orientation="horizontal"] { width: 6px; cursor: col-resize; }
 .layout-gutter[data-orientation="vertical"] { height: 6px; cursor: row-resize; }
 .layout-gutter:hover { background: var(--accent-color); }
+
+
+.log-codec-sidebar { display: grid; gap: 5px; margin-top: 8px; }
+.log-codec-sidebar-heading { display: flex; align-items: center; gap: 8px; }
+.log-codec-sidebar-heading label { display: flex; align-items: center; gap: 4px; }
+.log-codec-sidebar-heading button { flex: 1; min-width: 0; }
+.log-codec-firmware { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.log-codec-firmware[hidden] { display: none; }
+.log-codec-firmware input { min-width: 0; width: 100%; box-sizing: border-box; }
+.log-codec-sidebar small { color: var(--text-secondary); overflow-wrap: anywhere; }
+.log-codec-dialog { width: min(860px, 94vw); max-height: 92vh; }
+.log-codec-dialog .app-dialog-body { overflow-y: auto; }
+.log-codec-file-row, .log-codec-actions { display: flex; gap: 8px; margin: 6px 0; }
+.log-codec-file-row input, .log-codec-file-row > select:first-child { flex: 1; min-width: 0; }
+.log-codec-resource-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(110px, 150px); align-items: stretch; }
+.log-codec-resource-row input, .log-codec-resource-row > select { min-width: 0; width: 100%; box-sizing: border-box; }
+.log-codec-resource-row input { flex: initial; }
+.log-codec-actions { flex-wrap: wrap; }
+#log-codec-fields > label, #log-codec-runtime { display: block; margin: 10px 0; }
+#log-codec-fields > label > input:not([type="checkbox"]), #log-codec-fields > label > select { display: block; width: 100%; }
+.log-codec-note, #log-codec-description { color: var(--text-secondary); font-size: 12px; }
+#log-codec-status { overflow-wrap: anywhere; font-size: 12px; }
+#log-codec-preview { width: 100%; height: 240px; resize: vertical; box-sizing: border-box; font-family: monospace; white-space: pre; }

@@ -30,6 +30,10 @@ function fixture() {
         groupWorkspaceLayouts: new Map(), groupWorkspaceManagers: new Map(), groupLayoutSnapshots: new Map(),
         serialRuntimes: { get: () => null, release: id => events.push(`runtime:${id}`) }, serialGroupIo: new Map(), serialOutputBuckets: { clear() {} }, serialGroupContext: { removeContext() {} }, serialGroupRegistry: { removeGroup() {} },
         serialConnectRequests: new Map(), serialConnectionSessions: new Map(), serialWriteChains: new Map(), serialConnectingGroups: new Set(), serialReconnectingGroups: new Set(), serialDisconnectWaiters: new Map(), serialInputBoundGroups: new Set(['b']),
+        serialDecoderEndedSessions: new Map(),
+        isGroupConnected: id => context.serialGroups.find(group => group.id === id)?.status === 'connected', isGroupConnecting: () => false,
+        waitForSerialDisconnected: async () => {},
+        disconnectSerial: id => { events.push(['disconnect-serial', { groupId: id }]); context.serialGroups.find(group => group.id === id).status = 'disconnected'; },
         resetQuickTriggerReceive: () => {}, resetTextReceive: () => {},
         ipcRenderer: { send: (name, payload) => events.push([name, payload]), invoke: async () => ({ response: 0 }) },
         pendingTabCloseConfirmations: new Set(), tr: key => key, showTabCloseDialog: async () => true,
@@ -74,6 +78,15 @@ for (const kind of ['Filter', 'Chart']) test(`closing background ${kind} preserv
     assert.equal(f.context.workspaceModel.focusedTabId, 'tab-shell-1');
 });
 
+test('group resources remain alive until decoder drain completes', async () => {
+    const f = fixture(); f.context.serialGroups[1].status = 'connected';
+    let release; f.context.waitForSerialDisconnected = () => new Promise(resolve => { release = resolve; });
+    const closing = f.context.closeSerialGroup('b', { confirm: false });
+    assert.equal(f.events.includes('term:filter-b'), false);
+    release(); assert.equal(await closing, true);
+    assert.equal(f.events.filter(event => event === 'term:filter-b').length, 1);
+});
+
 test('connected group closes only after one application confirmation without prompting for each child', async () => {
     const f = fixture(), dialogs = []; f.context.serialGroups[1].status = 'connected';
     f.context.showTabCloseDialog = async options => { dialogs.push(options); assert.deepEqual(f.events, []); return true; };
@@ -100,6 +113,7 @@ for (const scenario of ['late-success', 'late-failure', 'config-echo', 'early-di
     const context = vm.createContext({ activeGroupId: 'b', REGISTRY_DEFAULT_GROUP_ID: 'default',
         resolveSerialGroupId: id => id, getSerialGroupById: () => group,
         serialGroupRegistry: registry, serialConnectRequestSequence: 0, serialConnectRequests: new Map(), serialConnectionSessions: new Map(),
+        serialDecoderEndedSessions: new Map(),
         serialConnectingGroups: new Set(), serialReconnectingGroups: new Set(), serialWriteChains: new Map(), serialDisconnectWaiters: new Map(),
         isGroupConnecting: id => context.serialConnectingGroups.has(id), getGroupSerialOptionsForConnect: () => ({ path: 'COM_B' }),
         document: { getElementById: () => null }, getGroupDisplay: () => ({}),

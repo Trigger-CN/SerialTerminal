@@ -39,7 +39,8 @@
       "package.json"
     ],
     "asarUnpack": [
-      "node_modules/node-pty/build/Release/**"
+      "node_modules/node-pty/build/Release/**",
+      "tools/log-codecs/**"
     ],
     "publish": {
       "provider": "generic",

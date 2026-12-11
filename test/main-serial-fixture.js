@@ -51,6 +51,8 @@ function createFixture(config = {}) {
     buildPortFolderName: require('../src/log/log-directory').buildPortLogFolderName,
     SerialPort: FakePort, SerialPortClaimTable, normalizePortKey,
     ipcMain: { handle: (name, fn) => handles[name] = fn, on: (name, fn) => listeners[name] = fn },
+    // This fixture isolates serial/log ownership; process protocol is tested separately.
+    logCodecService: { start: async () => {}, push: () => {}, finish: async () => {} },
     setInterval: () => 1, clearInterval: () => {}, setImmediate: () => {},
     SERIAL_ENCODINGS: new Set(['utf8', 'ascii', 'gbk']), oneOf: (value, values, fallback) => values.has(value) ? value : fallback,
     buildSerialWriteBuffer: () => ({ ok: true, bytes: Buffer.from('x') }),
@@ -66,6 +68,10 @@ function createFixture(config = {}) {
     fail: folder => { failedFolder = folder; }, date: value => { today = value; },
     deferOpen: value => { deferOpen = value; },
     connect: (groupId, port) => handles['connect-serial']({}, { groupId, path: port, baudRate: '9600' }),
+    waitForPort: async (count = 1) => {
+      for (let attempts = 0; ports.length < count && attempts < 20; attempts++) await new Promise(resolve => setImmediate(resolve));
+      if (ports.length < count) throw new Error('Serial port was not created');
+    },
     text: folder => [...files].filter(([name]) => name.includes(folder)).map(([, value]) => value.toString()).join('')
   };
 }

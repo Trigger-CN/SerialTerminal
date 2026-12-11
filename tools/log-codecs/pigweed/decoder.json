@@ -1,0 +1,16 @@
+{
+  "manifestVersion": 1,
+  "id": "pigweed-base64-metadata-v1",
+  "name": "Pigweed ($Base64 + metadata)",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "optionsVersion": 1,
+  "capabilities": { "decode": true, "live": true, "file": true },
+  "idleIntervalMs": 250,
+  "launch": { "runtime": "python", "args": ["-B", "-u", "${adapterDir}/adapter.py"] },
+  "resourceInputs": [
+    { "key": "firmware", "label": "Firmware ELF / token CSV", "required": true, "acceptedFormats": ["elf", "token-csv"] },
+    { "key": "manifest", "label": "Firmware manifest (optional)", "required": false, "acceptedFormats": ["manifest"] }
+  ],
+  "settings": []
+}

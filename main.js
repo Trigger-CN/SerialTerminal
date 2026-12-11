@@ -11,6 +11,7 @@ const log = require('electron-log');
 const yaml = require('js-yaml');
 const fontList = require('font-list');
 const { t, getLanguage, DEFAULT_LANGUAGE } = require('./src/common/i18n');
+const { createLogCodecService } = require('./src/log-codecs/electron-service');
 const { buildSerialWriteBuffer } = require('./src/serial/serial-codec');
 const { normalizeFontWeight, normalizeIntegerSetting } = require('./src/common/config-values');
 const { normalizeBaudRate, normalizeCustomBaudRates, isStandardBaudRate } = require('./src/serial/baud-rates');
@@ -1471,6 +1472,11 @@ function createWindow() {
     }).catch(error => log.error('Failed to show config protection notice:', error));
   });
   mainWindow.loadFile('index.html');
+  mainWindow.on('close', event => {
+    if (decoderShutdownComplete) return;
+    event.preventDefault();
+    drainDecodersForExit({ quit: process.platform !== 'darwin' });
+  });
   mainWindow.on('page-title-updated', event => {
     event.preventDefault();
     updateMainWindowTitle();
@@ -2282,12 +2288,57 @@ ipcMain.handle('download-release-version', (event, payload) => downloadHistorica
 
 ipcMain.handle('cancel-release-version-download', () => cancelHistoricalReleaseDownload());
 
-app.on('before-quit', () => {
+let decoderShutdownPromise = null;
+let decoderShutdownComplete = false;
+let decoderShutdownShouldQuit = false;
+function drainDecodersForExit({ quit = true } = {}) {
+  decoderShutdownShouldQuit ||= quit;
+  if (decoderShutdownPromise) return decoderShutdownPromise;
+  decoderShutdownPromise = (async () => {
+    for (const session of serialSessions.values()) {
+      session.cancelConnect = true;
+      session.sessionId++;
+      if (session.port?.isOpen) session.port.close();
+      else if (!session.connectInProgress) cleanupSerialConnection(null, null, session.groupId);
+    }
+    await logCodecService.drain();
+    await Promise.all(Array.from(serialSessions.values(), session => session.decoderDrain));
+  })().catch(error => log.error('Decoder shutdown failed:', error)).finally(() => {
+    decoderShutdownComplete = true;
+    if (decoderShutdownShouldQuit) {
+      app.quit();
+      return;
+    }
+    const window = mainWindow;
+    if (!window || window.isDestroyed()) {
+      decoderShutdownComplete = false;
+      decoderShutdownPromise = null;
+      decoderShutdownShouldQuit = false;
+      return;
+    }
+    window.once('closed', () => {
+      if (mainWindow === window) mainWindow = null;
+      decoderShutdownComplete = false;
+      decoderShutdownPromise = null;
+      decoderShutdownShouldQuit = false;
+    });
+    window.close();
+  });
+  return decoderShutdownPromise;
+}
+
+app.on('before-quit', event => {
+  if (!decoderShutdownComplete) {
+    event.preventDefault();
+    drainDecodersForExit();
+    return;
+  }
   telemetryReporter.stop();
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   if (logFlushTimer) clearInterval(logFlushTimer);
   if (logCleanupTimer) clearInterval(logCleanupTimer);
   Array.from(shellSessions.keys()).forEach(tabId => closeShellSession(tabId));
+  logCodecService.dispose();
   flushRawBinaryLogSync();
   saveLog();
   saveAllTabLogs();
@@ -3080,6 +3131,15 @@ ipcMain.on('close-shell-tab-session', (event, payload = {}) => {
 // Serial Port Setup
 // 多串口：每一条串口连接是一个独立会话，按 groupId 隔离。
 // 单串口模式（renderer 不传 groupId）统一使用 DEFAULT_SERIAL_GROUP_ID（已在文件前部声明）。
+const logCodecService = createLogCodecService({
+  ipcMain, dialog, getWindow: () => mainWindow,
+  builtinDirectory: path.join(app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked') : __dirname, 'tools', 'log-codecs', 'pigweed'),
+  getGroupConfig: groupId => currentConfig.serialGroups?.find(group => group.id === groupId),
+  saveGroupConfig: (groupId, receiveCodec) => {
+    saveConfig({ serialGroups: currentConfig.serialGroups.map(group => group.id === groupId ? { ...group, receiveCodec } : group) });
+  }
+});
+
 const serialSessions = new Map();
 // 同一个物理端口同一时刻只允许一个分组占用。驱动通常会拒绝重复打开，
 // 但那不是应用保证（部分虚拟串口/复合设备允许共享打开），因此在应用层显式拦住。
@@ -3231,7 +3291,9 @@ function queueSerialOutput(session, data, sessionId) {
     entries = [];
     session.outputBuckets.set(sessionId, entries);
   }
-  entries.push({ data: Buffer.from(data), receivedAt: Date.now() });
+  const receivedAt = Date.now();
+  logCodecService.push(session.groupId, sessionId, data, receivedAt);
+  entries.push({ data: Buffer.from(data), receivedAt });
   if (!session.outputFlushScheduled) {
     session.outputFlushScheduled = true;
     setImmediate(flushSerialOutputQueue);
@@ -3247,7 +3309,7 @@ function cleanupSerialConnection(message = null, port = null, groupId = DEFAULT_
   }
   // 只丢弃不属于本分组、或不属于当前连接的事件；其他分组的事件不得被误判为幽灵事件。
   if (port && port !== session.port) return;
-  if (session.cleanupComplete) return;
+  if (session.cleanupComplete) return session.decoderDrain;
   session.cleanupComplete = true;
   session.sessionId++;
   serialPortClaims.releasePort(session.groupId, session.portPath, session.claimToken);
@@ -3257,13 +3319,18 @@ function cleanupSerialConnection(message = null, port = null, groupId = DEFAULT_
   flushRawBinaryLogSync(session.groupId);
   const disconnectMsg = message || 'Serial port disconnected';
   session.port = null;
-  if (currentConfig.saveAllTabsLogToFiles) {
-    saveAllTabLogs({ groupId: session.groupId, notify: false });
-  } else {
-    closeMainLogSession({ groupId: session.groupId, notify: false });
-  }
-  resetEmptyLogPaths({ groupId: session.groupId });
-  notifySerialDisconnected(disconnectMsg, session.groupId);
+  flushSerialOutputQueue();
+  session.decoderDrain = (async () => {
+    await logCodecService.finish(session.groupId, session.connectionSessionId);
+    if (currentConfig.saveAllTabsLogToFiles) {
+      saveAllTabLogs({ groupId: session.groupId, notify: false });
+    } else {
+      closeMainLogSession({ groupId: session.groupId, notify: false });
+    }
+    resetEmptyLogPaths({ groupId: session.groupId });
+    notifySerialDisconnected(disconnectMsg, session.groupId);
+  })();
+  return session.decoderDrain;
 }
 
 function writeSerialPayload(request) {
@@ -3331,11 +3398,12 @@ ipcMain.handle('connect-serial', async (event, options = {}) => {
     if (session.port && session.port.isOpen) {
       const oldPort = session.port;
       await new Promise((resolve, reject) => oldPort.close(error => error ? reject(error) : resolve()));
-      cleanupSerialConnection(null, oldPort, groupId);
+      await cleanupSerialConnection(null, oldPort, groupId);
     } else if (session.port && !session.cleanupComplete) {
       throw new Error('A serial port is still opening');
     }
     if (session.cancelConnect) throw new Error('Serial connection cancelled');
+    if (session.decoderDrain) await session.decoderDrain;
     const rawOk = flushRawBinaryLogSync(groupId);
     const textOk = currentConfig.saveAllTabsLogToFiles
       ? saveAllTabLogs({ groupId, notify: false })
@@ -3352,6 +3420,8 @@ ipcMain.handle('connect-serial', async (event, options = {}) => {
     session.rendererRequestId = options.requestId;
     session.outputBuckets = new Map();
     session.claimToken = claim.token;
+    await logCodecService.start(groupId, connectionSessionId, options.receiveCodec || currentConfig.serialGroups?.find(group => group.id === groupId)?.receiveCodec, options.requestId);
+    if (session.cancelConnect) throw new Error('Serial connection cancelled');
 
     return await new Promise((resolve, reject) => {
     const port = new SerialPort({
@@ -3412,7 +3482,7 @@ ipcMain.handle('connect-serial', async (event, options = {}) => {
       session.claimToken = serialPortClaims.claim(groupId, session.portPath, { retainExisting: true }).token;
     }
     if (session.claimToken === claim.token && !session.port?.isOpen) {
-      cleanupSerialConnection(null, session.port, groupId);
+      await cleanupSerialConnection(null, session.port, groupId);
     }
     throw error;
   } finally {

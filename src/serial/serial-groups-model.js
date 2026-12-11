@@ -6,6 +6,7 @@
 // 真正的写盘由调用方拿返回值去 saveConfig —— 这样这一层可以单独测透，
 // 而「写盘失败怎么办」仍由既有的配置写盘路径统一负责。
 
+const { normalizeReceiveCodec } = require('../log-codecs/config');
 const MAX_GROUP_TITLE_LENGTH = 60;
 
 function isPlainObject(value) {
@@ -19,6 +20,7 @@ function cloneGroup(group) {
     // uiPrefs 也要深拷：`...group` 只是把引用搬过去，
     // 之后修改一个分组的显示开关会连带改到列表快照里的同名对象。
     ...(isPlainObject(group.uiPrefs) ? { uiPrefs: { ...group.uiPrefs } } : {}),
+    ...(group.receiveCodec ? { receiveCodec: normalizeReceiveCodec(group.receiveCodec) } : {}),
     filterTabs: Array.isArray(group.filterTabs) ? group.filterTabs.slice() : [],
     chartTabs: Array.isArray(group.chartTabs) ? group.chartTabs.slice() : [],
     workspaceLayout: isPlainObject(group.workspaceLayout) ? { ...group.workspaceLayout } : null

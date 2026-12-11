@@ -675,7 +675,8 @@ test('chart tabs discover sample fields and consume raw serial bytes independent
   assert.match(main, /sendAction\('export-chart-window'\)/);
   assert.match(main, /sendAction\('move-to-other-pane'\)/);
   assert.match(main, /sendAction\('close-chart-tab'\)/);
-  assert.match(main, /receivedAt: Date\.now\(\)/);
+  assert.match(main, /const receivedAt = Date\.now\(\)/);
+  assert.match(main, /entries\.push\(\{ data: Buffer\.from\(data\), receivedAt \}\)/);
   assert.match(styles, /\.chart-navigator-window\s*\{/);
   assert.match(styles, /\.chart-navigator\s*\{[^}]*bottom:\s*28px;[^}]*overflow:\s*hidden;/s);
   assert.match(styles, /\.chart-navigator-window\s*\{[^}]*top:\s*0;[^}]*bottom:\s*0;/s);

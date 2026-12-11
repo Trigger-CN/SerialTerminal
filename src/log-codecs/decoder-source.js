@@ -1,0 +1,242 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+const { ExternalDecoder, LIMITS, codecError } = require('./external-decoder');
+
+class DecoderSource {
+  constructor({ onEvents, onState = () => {}, createDecoder = prepared => new ExternalDecoder(prepared), kind = 'serial' }) {
+    Object.assign(this, { onEvents, onState, createDecoder, kind });
+    this.queue = [];
+    this.queueBytes = 0;
+    this.retained = [];
+    this.received = 0;
+    this.committed = 0;
+    this.base = 0;
+    this.eventSeq = 0;
+    this.projectionId = randomUUID();
+    this.worker = null;
+    this.preloading = new Set();
+    this.codecId = 'plain';
+    this.state = 'ready';
+    this.closed = false;
+    this.disposed = false;
+    this.busy = false;
+    this.scheduled = false;
+    this.idleTimer = null;
+  }
+  push(bytes, receivedAt = Date.now()) {
+    if (this.closed || !bytes.length) return;
+    const copy = Buffer.from(bytes);
+    const entry = { start: this.received, end: this.received + copy.length, bytes: copy, receivedAt };
+    this.received = entry.end;
+    this.retained.push({ ...entry });
+    this.queue.push({ type: 'data', entry });
+    this.queueBytes += copy.length;
+    if (this.received - this.committed > LIMITS.maxQueueBytes) this.fallback(codecError('QUEUE_LIMIT', 'Decoder queue limit reached; showing original bytes'));
+    this.schedule();
+  }
+  schedule() {
+    if (this.busy || this.scheduled || this.disposed) return;
+    this.scheduled = true;
+    queueMicrotask(() => { this.scheduled = false; this.drain().catch(error => this.fallback(error)); });
+  }
+  async drain() {
+    if (this.busy || this.disposed) return;
+    this.busy = true;
+    try {
+      while (this.queue.length && !this.disposed) {
+        const task = this.queue.shift();
+        if (task.type === 'data') {
+          this.queueBytes -= task.entry.bytes.length;
+          if (task.entry.end <= this.committed) continue;
+          if (!this.worker) this.commitRaw(task.entry.end);
+          else {
+            const worker = this.worker;
+            try {
+              for (let offset = 0; offset < task.entry.bytes.length; offset += LIMITS.maxFeedBytes) {
+                const result = await worker.feed(task.entry.bytes.subarray(offset, offset + LIMITS.maxFeedBytes));
+                if (this.worker !== worker || this.disposed) break;
+                this.accept(result);
+              }
+            } catch (error) { if (this.worker === worker) this.fallback(error); }
+          }
+        } else if (task.type === 'switch') {
+          if (this.closed || task.next?.closed) {
+            await task.next?.dispose();
+            const code = this.closed ? 'SOURCE_CLOSED' : 'DECODER_CLOSED';
+            const message = this.closed ? 'Serial source has ended' : 'Target decoder exited before activation';
+            task.reject(codecError(code, message));
+            continue;
+          }
+          this.switchBoundary = task.boundary;
+          await this.finishWorker('switch');
+          this.switchBoundary = null;
+          if (this.disposed || this.closed || task.next?.closed) {
+            await task.next?.dispose();
+            const code = this.closed ? 'SOURCE_CLOSED' : 'DECODER_CLOSED';
+            const message = this.closed ? 'Serial source has ended' : 'Target decoder exited during activation';
+            task.reject(codecError(code, message));
+            if (!this.disposed && !this.closed) this.fallback(codecError('DECODER_CLOSED', 'Target decoder exited; showing original bytes'));
+            continue;
+          }
+          this.emit([{ kind: 'boundary', receivedAt: Date.now(), sourceRange: { start: String(this.committed), end: String(this.committed) } }]);
+          this.worker = task.next;
+          this.codecId = task.prepared.config.codecId;
+          this.base = this.committed;
+          this.projectionId = randomUUID();
+          this.eventSeq = 0;
+          if (this.worker) this.worker.on('failed', error => { if (this.worker === task.next) this.fallback(error); });
+          this.state = 'ready';
+          this.report({ ready: task.next?.ready || null });
+          task.resolve();
+        } else if (task.type === 'idle') {
+          const worker = this.worker;
+          if (worker) {
+            try { const result = await worker.feed(Buffer.alloc(0), 'idle'); if (this.worker === worker) this.accept(result); }
+            catch (error) { if (this.worker === worker) this.fallback(error); }
+          }
+        } else if (task.type === 'finish') {
+          await this.finishWorker(task.reason);
+          if (!this.disposed) {
+            this.commitRaw(this.received);
+            this.emit([{ kind: 'boundary', receivedAt: Date.now() }]);
+            this.state = 'completed';
+            this.report();
+          }
+          task.resolve();
+        } else if (task.type === 'barrier') task.resolve();
+      }
+    } finally {
+      this.busy = false;
+      if (this.queue.length) this.schedule();
+    }
+  }
+  async select(prepared) {
+    if (this.closed) throw codecError('SOURCE_CLOSED', 'Serial source has ended');
+    let next = null;
+    if (prepared.manifest) {
+      if (this.kind === 'serial' && !prepared.manifest.capabilities.live) throw codecError('UNSUPPORTED_SOURCE', 'Decoder does not support live serial input');
+      if (this.kind === 'file' && !prepared.manifest.capabilities.file) throw codecError('UNSUPPORTED_SOURCE', 'Decoder does not support file input');
+      next = this.createDecoder(prepared);
+      this.preloading.add(next);
+      try { await next.start(this.kind); } catch (error) { await next.dispose(); throw error; }
+      finally { this.preloading.delete(next); }
+    }
+    if (this.closed) {
+      await next?.dispose();
+      throw codecError('SOURCE_CLOSED', 'Serial source has ended');
+    }
+    clearInterval(this.idleTimer);
+    this.idleTimer = null;
+    await new Promise((resolve, reject) => { this.queue.push({ type: 'switch', boundary: this.received, next, prepared, resolve, reject }); this.schedule(); });
+    if (next && this.kind === 'serial' && !this.closed) {
+      const interval = prepared.manifest.idleIntervalMs;
+      if (Number.isInteger(interval) && interval >= 100 && interval <= 10000) this.idleTimer = setInterval(() => {
+        if (!this.closed && !this.busy && !this.queue.length) { this.queue.push({ type: 'idle' }); this.schedule(); }
+      }, interval);
+    }
+  }
+  async finishWorker(reason) {
+    const worker = this.worker;
+    if (!worker) return;
+    try { const result = await worker.finish(reason); if (this.worker === worker && !this.disposed) this.accept(result); }
+    catch (error) { if (this.worker === worker) this.fallback(error); }
+    this.worker = null;
+    await worker.close();
+  }
+  rawEvents(start, end) {
+    return this.retained.filter(entry => entry.end > start && entry.start < end).map(entry => ({
+      kind: 'raw', bytes: entry.bytes.subarray(Math.max(0, start - entry.start), Math.min(entry.bytes.length, end - entry.start)),
+      receivedAt: entry.receivedAt, sourceRange: { start: String(Math.max(start, entry.start)), end: String(Math.min(end, entry.end)) }
+    }));
+  }
+  accept(result) {
+    const end = this.base + result.committed;
+    const events = result.units.flatMap(unit => {
+      const start = this.base + unit.start;
+      const stop = this.base + unit.end;
+      if (unit.kind === 'raw') return this.rawEvents(start, stop);
+      const receivedAt = this.retained.find(entry => entry.start <= start && entry.end > start)?.receivedAt ?? Date.now();
+      return [{ kind: 'records', sourceRange: { start: String(start), end: String(stop) }, receivedAt, records: unit.records }];
+    });
+    for (const diagnostic of result.diagnostics) events.push({ kind: 'diagnostic', message: diagnostic.message, code: diagnostic.code || 'DECODE_WARNING', receivedAt: Date.now() });
+    this.emit(events);
+    this.release(end);
+    if (result.firmwareMatch) this.report({ firmwareMatch: result.firmwareMatch });
+  }
+  release(end) {
+    this.committed = end;
+    this.retained = this.retained.filter(entry => entry.end > end);
+    const first = this.retained[0];
+    if (first && first.start < end) {
+      first.bytes = first.bytes.subarray(end - first.start);
+      first.start = end;
+    }
+  }
+  commitRaw(end) {
+    if (end <= this.committed) return;
+    this.emit(this.rawEvents(this.committed, end));
+    this.release(end);
+  }
+  emit(events) {
+    if (!events.length || this.disposed) return;
+    this.onEvents(events.map(event => ({ ...event, projectionId: this.projectionId, runId: this.worker?.runId || null, eventSeq: String(++this.eventSeq), codecId: this.codecId })));
+  }
+  report(extra = {}) { this.onState({ codecId: this.codecId, state: this.state, projectionId: this.projectionId, ...extra }); }
+  fallback(error) {
+    if (this.disposed) return;
+    this.worker?.dispose();
+    this.worker = null;
+    clearInterval(this.idleTimer);
+    this.idleTimer = null;
+    this.emit([{ kind: 'diagnostic', code: error.code || 'DECODE_FAILED', message: error.message, receivedAt: Date.now() }]);
+    // Do not recover bytes past a queued switch into the old projection.
+    const end = this.switchBoundary ?? this.queue.find(task => task.type === 'switch')?.boundary ?? this.received;
+    this.queue = this.queue.filter(task => task.type !== 'idle' && (task.type !== 'data' || task.entry.end > end));
+    this.queueBytes = this.queue.reduce((total, task) => total + (task.type === 'data' ? task.entry.bytes.length : 0), 0);
+    this.commitRaw(end);
+    this.state = 'fallback';
+    this.report({ error: error.message });
+  }
+  settled() {
+    if (this.disposed) return Promise.resolve();
+    return new Promise(resolve => { this.queue.push({ type: 'barrier', resolve }); this.schedule(); });
+  }
+  finish(reason = 'disconnect') {
+    if (this.finishPromise) return this.finishPromise;
+    if (this.disposed) return this.disposePromise || Promise.resolve();
+    this.closed = true;
+    clearInterval(this.idleTimer);
+    const preloading = Array.from(this.preloading);
+    this.finishPromise = (async () => {
+      await Promise.allSettled(preloading.map(worker => Promise.resolve().then(() => worker.dispose())));
+      if (this.disposed) return;
+      await new Promise(resolve => {
+        this.queue.push({ type: 'finish', reason, resolve });
+        this.schedule();
+      });
+    })();
+    return this.finishPromise;
+  }
+  dispose() {
+    if (this.disposePromise) return this.disposePromise;
+    this.closed = true;
+    this.disposed = true;
+    clearInterval(this.idleTimer);
+    const stopping = [];
+    if (this.worker) stopping.push(this.worker.dispose());
+    this.worker = null;
+    for (const worker of this.preloading) stopping.push(worker.dispose());
+    this.preloading.clear();
+    for (const task of this.queue) {
+      if (task.type === 'switch') { stopping.push(task.next?.dispose()); task.reject(codecError('SOURCE_CLOSED', 'Decoder source closed')); }
+      else task.resolve?.();
+    }
+    this.queue = [];
+    this.retained = [];
+    this.disposePromise = Promise.allSettled(stopping);
+    return this.disposePromise;
+  }
+}
+
+module.exports = { DecoderSource };

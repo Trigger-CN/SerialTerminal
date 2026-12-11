@@ -70,6 +70,12 @@ test('expired log cleanup runs at startup, daily, and after settings change', ()
   assert.match(main, /app\.whenReady\(\)[\s\S]*startLogCleanupTimer\(\)/);
   assert.match(main, /app\.on\('before-quit'[\s\S]*clearInterval\(logCleanupTimer\)/);
 });
+test('closing the macOS main window drains decoders without quitting the resident app', () => {
+  assert.match(main, /mainWindow\.on\('close'[\s\S]*drainDecodersForExit\(\{ quit: process\.platform !== 'darwin' \}\)/);
+  assert.match(main, /decoderShutdownShouldQuit \|\|= quit[\s\S]*if \(decoderShutdownShouldQuit\) \{[\s\S]*app\.quit\(\)/);
+  assert.match(main, /if \(process\.platform !== 'darwin'\) app\.quit\(\)/);
+});
+
 
 test('resetting preferences preserves the telemetry installation identity', () => {
   assert.match(main, /ipcMain\.on\('reset-config'[\s\S]*telemetryState = \{[\s\S]*telemetryInstallationId[\s\S]*telemetryLastReportedVersion/);

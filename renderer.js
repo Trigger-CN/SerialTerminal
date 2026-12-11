@@ -23,6 +23,8 @@ const { FitAddon } = require('@xterm/addon-fit');
 const { SearchAddon } = require('@xterm/addon-search');
 const { TerminalUnicodeWidthAddon } = require('./src/terminal/terminal-unicode-width');
 const iconv = require('iconv-lite');
+const { CodecTextOutput } = require('./src/log-codecs/output');
+const { createLogCodecPanel } = require('./src/log-codecs/panel');
 const { t, getLanguage } = require('./src/common/i18n');
 const { createAnchoredConfirmDialog } = require('./src/common/anchored-confirm-dialog');
 const { normalizeIntegerSetting } = require('./src/common/config-values');
@@ -184,6 +186,7 @@ const serialWriteChains = new Map();
 const serialConnectRequests = new Map();
 let serialConnectRequestSequence = 0;
 const serialConnectionSessions = new Map();
+const serialDecoderEndedSessions = new Map();
 let serialSessionId = 0;
 // P2：分组上下文。首版只注册 default 一个分组，但字节分发的判定已经走注册表，
 // 后续添加分组时不需要再改这条链路。
@@ -1036,15 +1039,27 @@ function dispatchSerialBatch(groupId, bytes, receivedAt = Date.now()) {
         // A 组设成 HEX 会把 B 组的文本输出也变成 HEX。
         if (getGroupDisplay(id).receiveDisplayMode === 'hex') {
             getHexFormatter(id).push(bytes, receivedAt);
-        } else {
-            if (!getTextDecoder(id)) createTextDecoder(id);
-            const text = getTextDecoder(id).write(bytes);
-            if (text) writeTextLines(id, runtime.dataParser.parse(text, receivedAt));
         }
     } finally {
         currentBatchReceivedAt = null;
         currentBatchTimestamp = null;
     }
+}
+
+// Decoder output has its own physical-session gate: disconnect invalidates TX/raw
+// immediately, but the old connection may still deliver a bounded decoded tail.
+function dispatchDecodedEvent(groupId, event) {
+    const runtime = serialRuntimes.get(groupId);
+    if (!runtime) return;
+    if (event.kind === 'diagnostic') {
+        document.dispatchEvent(new CustomEvent('log-codec-diagnostic', { detail: { groupId, ...event } }));
+        return;
+    }
+    if (!getTextDecoder(groupId)) createTextDecoder(groupId);
+    const text = getTextDecoder(groupId).accept(event);
+    if (getGroupDisplay(groupId).receiveDisplayMode !== 'text') return;
+    if (text) writeTextLines(groupId, runtime.dataParser.parse(text, event.receivedAt));
+    if (event.kind === 'boundary') writeTextLines(groupId, runtime.dataParser.flush());
 }
 
 function flushPendingSerialOutput() {
@@ -1181,7 +1196,7 @@ function createTextDecoder(groupId = REGISTRY_DEFAULT_GROUP_ID) {
     // 两个分组无法各用一种编码。这里按本分组取。
     const id = resolveSerialGroupId(groupId);
     const encoding = getGroupDisplay(id).receiveEncoding;
-    setTextDecoder(id, iconv.getDecoder(SUPPORTED_ENCODINGS.has(encoding) ? encoding : 'utf8'));
+    setTextDecoder(id, new CodecTextOutput(SUPPORTED_ENCODINGS.has(encoding) ? encoding : 'utf8'));
 }
 
 // 编码按**本分组**取：接收编码本来就是一个分组一份，用默认分组的编码去解别的分组的字节
@@ -3591,6 +3606,7 @@ function applyGroupSerialOptionsToSidebar(groupId) {
         }
         const sendEncodingEl = document.getElementById('send-encoding-select');
         if (sendEncodingEl) sendEncodingEl.value = display.sendEncoding;
+        document.dispatchEvent(new CustomEvent('log-codec-group-changed', { detail: groupId }));
     } finally {
         isApplyingSessionGroups = previousGuard;
     }
@@ -4417,7 +4433,7 @@ function requestTabCloseConfirmation(tab, kind, close, anchor = tab.btn) {
 }
 
 // 关闭一个分组：断开连接 → 释放终端 → 移除节点 → 从列表移除 → 切到邻居。
-function closeSerialGroup(groupId, { confirm = true, anchor = null } = {}) {
+function closeSerialGroup(groupId, { confirm = true, anchor = null, drained = false } = {}) {
     const id = resolveSerialGroupId(groupId);
     if (id === REGISTRY_DEFAULT_GROUP_ID) return false;
     const group = getSerialGroupById(id);
@@ -4425,6 +4441,12 @@ function closeSerialGroup(groupId, { confirm = true, anchor = null } = {}) {
 
     if (confirm) return requestTabCloseConfirmation(group, 'group', () =>
         getSerialGroupById(id) === group ? closeSerialGroup(id, { confirm: false }) : false, anchor);
+
+    if (!drained && (isGroupConnected(id) || isGroupConnecting(id) || (serialConnectionSessions.has(id) && serialDecoderEndedSessions.get(id) !== serialConnectionSessions.get(id)))) {
+        const completion = waitForSerialDisconnected(id);
+        disconnectSerial(id);
+        return completion.then(() => getSerialGroupById(id) ? closeSerialGroup(id, { confirm: false, drained: true }) : false);
+    }
 
     const removalResult = workspaceModel ? tabModel.applyWorkspaceAction(workspaceModel, { type: 'remove-group', groupId: id }) : null;
     if (removalResult && !removalResult.ok) return false;
@@ -4434,7 +4456,7 @@ function closeSerialGroup(groupId, { confirm = true, anchor = null } = {}) {
         clearTimeout(persistFilterTabsTimers.get(id));
         persistFilterTabsTimers.delete(id);
     }
-    ipcRenderer.send('disconnect-serial', { groupId: id });
+    if (!drained) ipcRenderer.send('disconnect-serial', { groupId: id });
     destroySerialGroupResources(id);
     const tabId = mainTabId(id);
     const buttonId = mainTabButtonId(id);
@@ -5197,6 +5219,7 @@ function destroyFilterTab(tab) {
 function clearSerialGroupAsyncState(groupId) {
     serialConnectRequests.delete(groupId);
     serialConnectionSessions.delete(groupId);
+    serialDecoderEndedSessions.delete(groupId);
     serialWriteChains.delete(groupId);
     serialConnectingGroups.delete(groupId);
     serialReconnectingGroups.delete(groupId);
@@ -7483,6 +7506,28 @@ function bindGroupTerminalInput(groupId) {
 
 // 默认分组的终端在模块加载期就已就位，直接绑上。其它分组在创建终端时再绑。
 bindGroupTerminalInput(REGISTRY_DEFAULT_GROUP_ID);
+ipcRenderer.on('serial-decoder-started', (_event, payload = {}) => {
+    if (serialConnectRequests.get(payload.groupId) !== payload.requestId || !getSerialGroupById(payload.groupId)) return;
+    serialConnectionSessions.set(payload.groupId, payload.sessionId);
+    serialDecoderEndedSessions.delete(payload.groupId);
+});
+ipcRenderer.on('serial-decoded-output', (_event, payload = {}) => {
+    const groupId = payload.groupId;
+    if (!serialGroupRegistry.getGroup(groupId) || !serialGroups.some(group => group.id === groupId) || serialConnectionSessions.get(groupId) !== payload.sessionId || serialDecoderEndedSessions.get(groupId) === payload.sessionId) return;
+    for (const output of payload.events || []) dispatchDecodedEvent(groupId, output);
+});
+ipcRenderer.on('serial-decoder-ended', (_event, payload = {}) => {
+    const groupId = payload.groupId;
+    if (serialGroupRegistry.getGroup(groupId) && serialConnectionSessions.get(groupId) === payload.sessionId && serialRuntimes.get(groupId)) {
+        serialDecoderEndedSessions.set(groupId, payload.sessionId);
+        flushPendingSerialOutput();
+        if (getGroupDisplay(groupId).receiveDisplayMode === 'hex') getHexFormatter(groupId).flush();
+        else flushTextReceive(groupId);
+    }
+    // All log IPC writes above precede this acknowledgement on the same channel.
+    ipcRenderer.send('serial-decoder-ack', { groupId, sessionId: payload.sessionId });
+});
+
 ipcRenderer.on('serial-output-bytes', (event, payload = {}) => {
     // P2：入站字节的归属判定统一走分组注册表。旧写法只比一个裸的 serialSessionId，
     // 没有分组概念，多串口下无法区分「这是哪个分组的字节」。
@@ -8149,6 +8194,7 @@ async function connectSerialFromUi({ reconnecting = false, groupId = activeGroup
             dataBits: settings.dataBits,
             stopBits: settings.stopBits,
             parity: settings.parity,
+            receiveCodec: targetGroup.receiveCodec,
             sendEncoding: targetDisplay.sendEncoding,
             newlineMode: targetDisplay.newlineMode
         });
@@ -10274,3 +10320,14 @@ document.addEventListener('keydown', event => {
         quickSendReorderContexts.forEach(context => setQuickSendEditMode(context, false));
     }
 });
+
+const logCodecPanel = createLogCodecPanel({
+    document, ipcRenderer, tr, getGroup: getSerialGroupById, getDisplay: getGroupDisplay,
+    onApplied: (groupId, config) => {
+        const group = getSerialGroupById(groupId);
+        if (group) { group.receiveCodec = config; persistSerialGroups(); }
+    }
+});
+document.getElementById('log-codec-configure').addEventListener('click', () => logCodecPanel.open(activeGroupId));
+document.addEventListener('log-codec-group-changed', event => logCodecPanel.refresh(event.detail));
+logCodecPanel.refresh(activeGroupId);

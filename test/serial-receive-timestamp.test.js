@@ -8,6 +8,7 @@ const iconv = require('iconv-lite');
 const { SerialOutputBuckets } = require('../src/serial/serial-output-buckets');
 const { SerialDataParser, MAX_UNTERMINATED_LINE } = require('../src/serial/serial-data-parser');
 const { HexStreamFormatter } = require('../src/terminal/hex-formatter');
+const { CodecTextOutput } = require('../src/log-codecs/output');
 const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 function extract(source, name) {
@@ -40,7 +41,7 @@ function fixture(mode = 'text') {
         processQuickSendAutoTriggers() {}, scheduleSerialOutputFlush() {}, flushPendingSerialOutput() {},
         getTextDecoder: id => decoders.get(id), getHexFormatter: id => formats.get(id)
     });
-    for (const name of ['formatTimestamp', 'getPrefix', 'getLogPrefix', 'queueSerialOutput', 'flushSerialOutputQueue', 'dispatchSerialBatch', 'writeTextLines', 'writeHexLines']) {
+    for (const name of ['formatTimestamp', 'getPrefix', 'getLogPrefix', 'queueSerialOutput', 'flushSerialOutputQueue', 'dispatchSerialBatch', 'dispatchDecodedEvent', 'writeTextLines', 'writeHexLines']) {
         vm.runInContext(extract(renderer, name), context);
     }
     const start = renderer.indexOf("ipcRenderer.on('serial-output-bytes',");
@@ -48,7 +49,7 @@ function fixture(mode = 'text') {
     for (const id of ['default', 'g-2']) {
         counters.set(id, { serialLineCounter: 1, logLineCounter: 1 });
         runtimes.set(id, { term: id, dataParser: new SerialDataParser({ prefixProvider: at => context.getPrefix(id, at) }) });
-        decoders.set(id, iconv.getDecoder('utf8'));
+        decoders.set(id, new CodecTextOutput('utf8'));
         filters.set(id, { term: `${id}-filter`, dataMode: mode });
         formats.set(id, new HexStreamFormatter({ bytesPerLine: 8, idleFlushMs: 1000 }, lines => context.writeHexLines(id, lines)));
     }
@@ -56,6 +57,7 @@ function fixture(mode = 'text') {
     class Clock extends Date { static now() { return now; } }
     const sessions = new Map(['default', 'g-2'].map(id => [id, { groupId: id, outputBuckets: new Map() }]));
     const mainContext = vm.createContext({ Buffer, Uint8Array, Date: Clock, serialSessions: sessions,
+        logCodecService: { push: (id, sessionId, bytes, receivedAt) => callbacks.push(() => context.dispatchDecodedEvent(id, { kind: 'raw', bytes, receivedAt })) },
         setImmediate: fn => callbacks.push(fn), mainWindow: { isDestroyed: () => false,
             webContents: { send: (name, payload) => handlers[name]({}, payload) } } });
     vm.runInContext(extract(main, 'queueSerialOutput') + '\n' + extract(main, 'flushSerialOutputQueue'), mainContext);
@@ -74,9 +76,9 @@ test('delayed background delivery and frame drain preserve each reception time i
     const f = fixture();
     try {
         f.receive('first\n', 1000); f.receive('other\n', 2500, 'g-2'); f.receive('second\n', 3000);
+        assert.equal(f.writes.length, 0);
         f.deliver();
         f.receive('third\n', 5000); f.deliver();
-        assert.equal(f.writes.length, 0);
         f.restore();
         for (const term of ['default', 'default-filter']) {
             const output = f.writes.filter(w => w.term === term).map(w => w.output).join('');
@@ -126,7 +128,7 @@ test('split multibyte characters remain intact during timestamped replay', () =>
 });
 
 test('missing or malformed IPC timestamp segments fall back to the saved payload time', () => {
-    const f = fixture();
+    const f = fixture('hex');
     try {
         for (const timestamps of [undefined, [{ byteLength: 999, receivedAt: 1000 }], [null]]) {
             f.handlers['serial-output-bytes']({}, { groupId: 'default', sessionId: 1, bytes: Buffer.from('fallback\n'), receivedAt: 6000, timestamps });
