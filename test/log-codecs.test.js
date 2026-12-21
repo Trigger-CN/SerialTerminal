@@ -16,7 +16,7 @@ test('codec configuration clones nested fields and preserves unknown IDs', () =>
   result.options.x.enabled = false;
   assert.equal(input.options.x.enabled, true);
   assert.equal(result.codecId, 'vendor.custom');
-  assert.deepEqual(normalizeReceiveCodec(), { codecId: 'plain' });
+  assert.deepEqual(normalizeReceiveCodec(), { codecId: 'plain', enabled: false });
 });
 
 test('commit validation rejects gaps, overlap, invalid records and unfinished finish', () => {
