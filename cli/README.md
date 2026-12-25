@@ -113,3 +113,13 @@ node cli/st.js --config targets.json --target lab mcp serve --stdio
 ```
 
 由Agent客户端启动并通过stdin/stdout通信，手动运行等待输入属正常行为。客户端配置和工具用法见 `docs/REMOTE_AGENT_USAGE.md` 第9节。每个进程固定显式target，Agent进程必须继承令牌环境变量；stdout仅协议，业务结果带来源。协议2025-06-18，已通过模拟API和子进程测试，实际Agent互通尚待验收。
+
+## 只读审计查询
+
+本次源码新增 `audit read` 和 MCP `serial_read_audit`。需要重新构建的客户端及 B 的 `features.audit=true`；此前已交付的两个 `0.1.2` 归档保持不变，不包含此增量。用 capabilities/check 取得并核对当前实例，替换 INSTANCE_ID：
+
+```sh
+node cli/st.js --config targets.json --target lab audit read --instance INSTANCE_ID --start earliest --max-events 100 --json
+```
+
+后续传 `--cursor 返回的nextCursor`，不同时传 --start；默认 now，只取得尾部检查点。每页默认100/最多256项，并受64KiB审计data页预算约束。审计记录允许列表的控制/请求/操作/物理写入元数据，不复制令牌、leaseId或TX/RX正文；共享令牌持有者共用可见范围。每实例最多4096项/2MiB/10分钟，API重启不保留，缺口明确报AUDIT_GAP。不能据记录缺失推断未执行或重发。详细字段、检查点和限制见 `docs/REMOTE_AGENT_USAGE.md` 第11节。

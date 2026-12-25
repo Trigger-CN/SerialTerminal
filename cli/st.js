@@ -10,6 +10,7 @@ const HELP = `SerialTerminal client (Node >= 22.12)
   node cli/st.js --config FILE --target NAME targets inspect --json
   node cli/st.js --config FILE --target NAME sessions list --json
   node cli/st.js --config FILE --target NAME check [--session ID] --json
+  node cli/st.js --config FILE --target NAME audit read --instance ID --start earliest --max-events 100 --json
   node cli/st.js --config FILE --target NAME output read --session ID --start earliest --view text --json
   node cli/st.js --config FILE --target NAME output follow --session ID --cursor CURSOR --view text --format ndjson
   node cli/st.js --config FILE --target NAME control acquire --session ID --instance ID --request-id ID --controller NAME --ttl-ms 30000 --json
@@ -28,7 +29,7 @@ Credentials are read from each target's tokenEnv environment variable. SSH tunne
 function parse(args) {
   const options = {}, words = [];
   const flags = new Set(['json', 'help', 'wait', 'stdio']);
-  const values = new Set(['config', 'target', 'session', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'timeout-ms', 'format', 'lease', 'instance', 'request-id', 'controller', 'ttl-ms', 'text', 'hex', 'base64', 'newline', 'expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes', 'id']);
+  const values = new Set(['config', 'target', 'session', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'max-events', 'timeout-ms', 'format', 'lease', 'instance', 'request-id', 'controller', 'ttl-ms', 'text', 'hex', 'base64', 'newline', 'expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes', 'id']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { words.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -50,7 +51,7 @@ async function run(args, { env = process.env, stdout = process.stdout, signal } 
     : command === 'control renew' ? ['lease', 'instance', 'request-id', 'ttl-ms'] : ['lease', 'instance', 'request-id'];
   const operationOptions = ['instance', 'request-id', 'id'];
   const submitOptions = ['session', 'instance', 'request-id', 'timeout-ms', 'wait', ...(command === 'wait-for' ? ['cursor'] : ['lease', 'text', 'hex', 'base64', 'encoding', 'newline']), ...(command === 'write' ? [] : ['expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes'])];
-  const allowed = new Set([...common, ...(command === 'mcp serve' ? ['stdio'] : command === 'check' ? ['session'] : command.startsWith('output ') ? outputOptions : command.startsWith('control ') ? controlOptions : command.startsWith('operation ') ? operationOptions : ['write', 'wait-for', 'exchange'].includes(command) ? submitOptions : [])]);
+  const allowed = new Set([...common, ...(command === 'mcp serve' ? ['stdio'] : command === 'check' ? ['session'] : command === 'audit read' ? ['instance', 'start', 'cursor', 'max-events'] : command.startsWith('output ') ? outputOptions : command.startsWith('control ') ? controlOptions : command.startsWith('operation ') ? operationOptions : ['write', 'wait-for', 'exchange'].includes(command) ? submitOptions : [])]);
   for (const key of Object.keys(o)) if (!allowed.has(key)) throw apiError('INVALID_ARGUMENT', `Option ${key} is not valid for this command`);
   const config = loadConfig(o.config || env.SERIALTERMINAL_CONFIG);
   if (command === 'targets list') {
@@ -85,6 +86,12 @@ async function run(args, { env = process.env, stdout = process.stdout, signal } 
   }
   if (command === 'targets inspect' || command === 'capabilities') result = await client.request('capabilities', { signal });
   else if (command === 'sessions list') result = await client.request('sessions', { signal });
+  else if (command === 'audit read') {
+    if (!o.instance) throw apiError('INVALID_ARGUMENT', '--instance is required for audit reads');
+    await client.request('capabilities', { signal });
+    if (client.instanceId !== o.instance) throw apiError('INSTANCE_CHANGED', 'Requested instance is no longer running');
+    result = await client.request('audit', { signal, query: { start: o.start, cursor: o.cursor, maxEvents: o['max-events'] } });
+  }
   else if (['control acquire', 'control renew', 'control release'].includes(command)) {
     if (!o.instance || !o['request-id'] || !/^[\w-]{1,100}$/.test(o['request-id'])) throw apiError('INVALID_ARGUMENT', '--instance and --request-id are required');
     const acquiring = command === 'control acquire', id = acquiring ? o.session : o.lease;
@@ -164,7 +171,7 @@ function exitCode(error) {
   if (error.details?.operation?.executionUnknown) return 6;
   if (error.code === 'TIMEOUT') return 5;
   if (['UNAUTHENTICATED', 'FORBIDDEN'].includes(error.code)) return 3;
-  if (['SERVICE_ID_MISMATCH', 'INSTANCE_CHANGED', 'CURSOR_INVALID', 'HISTORY_GAP'].includes(error.code)) return 4;
+  if (['SERVICE_ID_MISMATCH', 'INSTANCE_CHANGED', 'CURSOR_INVALID', 'HISTORY_GAP', 'AUDIT_GAP'].includes(error.code)) return 4;
   if (error.code?.startsWith('INVALID') || error.code?.startsWith('TARGET') || error instanceof SyntaxError) return 2;
   return error.status >= 400 ? 7 : 6;
 }

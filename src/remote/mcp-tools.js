@@ -54,6 +54,11 @@ async function createMcpTools(client) {
         start: { enum: ['now', 'earliest'] }, cursor: string(100), maxBytes: integer(1, 65536), timeoutMs: integer(0, 25000) },
       ['sessionId', 'serverInstanceId'], true, ({ sessionId, serverInstanceId, ...query }, signal) => client.request(`sessions/${sessionId}/output`, { query, signal }));
   }
+  if (capabilities.features.audit) {
+    add('serial_read_audit', 'Read bounded in-memory audit metadata for this API instance. No TX/RX bodies or lease secrets. AUDIT_GAP means events were evicted; never use audit absence to infer nonexecution.',
+      { ...context, start: { enum: ['now', 'earliest'] }, cursor: string(100), maxEvents: integer(1, 256) },
+      ['serverInstanceId'], true, ({ serverInstanceId, ...query }, signal) => client.request('audit', { query, signal }));
+  }
   if (capabilities.features.control && capabilities.controlGroups?.length) {
     add('serial_acquire_control', 'Acquire control for a locally authorized group, pausing local automatic sends. controller is a label, not authenticated identity. Explicit release or TTL ends control.',
       { ...session, ...mutation, controller: string(100), ttlMs: integer(1000, 120000) }, ['sessionId', 'serverInstanceId', 'requestId'], false,

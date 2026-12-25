@@ -62,6 +62,14 @@ test('portable archive contains only allowlisted clients and works extracted awa
   assert.equal(checked.code, 0, checked.stderr);
   const value = JSON.parse(checked.stdout); assert.equal(value.meta.serviceId, 'package-test'); assert.equal(value.meta.target, 'lab');
   assert.equal(value.data.output.text, '设备 READY>'); assert.equal(history.get(id).connected, true);
+  const audited = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, '--config', config, '--target', 'lab', 'audit', 'read', '--instance', info.serverInstanceId, '--start', 'earliest'], {
+      cwd: extracted, env: { ...process.env, CLI_PACKAGE_TOKEN: token, NODE_PATH: '' }
+    });
+    let stdout = '', stderr = ''; child.stdout.on('data', bytes => { stdout += bytes; }); child.stderr.on('data', bytes => { stderr += bytes; });
+    child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr }));
+  });
+  assert.equal(audited.code, 0, audited.stderr); assert.equal(JSON.parse(audited.stdout).data.events[0].action, 'started');
   const mcp = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script, '--config', config, '--target', 'lab', 'mcp', 'serve', '--stdio'], {
       cwd: extracted, env: { ...process.env, CLI_PACKAGE_TOKEN: token, NODE_PATH: '' }
@@ -69,19 +77,21 @@ test('portable archive contains only allowlisted clients and works extracted awa
     let stdout = '', stderr = '';
     child.stdout.on('data', bytes => {
       stdout += bytes;
-      if (stdout.split('\n').filter(Boolean).length >= 2) child.stdin.end();
+      if (stdout.split('\n').filter(Boolean).length >= 3) child.stdin.end();
     });
     child.stderr.on('data', bytes => { stderr += bytes; });
     child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr }));
     for (const message of [
       { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'package-test', version: '1' } } },
       { jsonrpc: '2.0', method: 'notifications/initialized' },
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'serial_list_sessions', arguments: {} } }
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'serial_list_sessions', arguments: {} } },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'serial_read_audit', arguments: { serverInstanceId: info.serverInstanceId, start: 'earliest', maxEvents: 1 } } }
     ]) child.stdin.write(JSON.stringify(message) + '\n');
   });
   assert.equal(mcp.code, 0, mcp.stderr); assert.equal(mcp.stderr, '');
   const messages = mcp.stdout.trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(messages[1].result.structuredContent.data[0].sessionId, id);
+  assert.equal(messages.find(message => message.id === 2).result.structuredContent.data[0].sessionId, id);
+  assert.equal(messages.find(message => message.id === 3).result.structuredContent.data.events[0].action, 'started');
 });
 
 test('check requires an explicit target, never chooses a session and rejects unexpected write options', async t => {

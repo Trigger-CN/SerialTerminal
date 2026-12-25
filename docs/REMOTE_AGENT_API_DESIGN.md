@@ -1,6 +1,6 @@
 # SerialTerminal API + CLI/MCP 远程 Agent 接入设计
 
-状态核对基线：`b345ae3`。回环 API、CLI 读写/租约/操作恢复、Node 便携分发及本地 stdio MCP 已实现，见[使用说明](REMOTE_AGENT_USAGE.md)。用户已通过 Linux 反向 SSH 物理串口读取及持续观测；完整 M1–M3 验收仍未通过。本文同时保留标明为后续的设计；完成状态以[开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)为准。独立审计服务、网络 logs 和免运行时原生 CLI 尚未实现。
+状态核对基线：`874b8a0` 后的 S6 审计增量。回环 API、CLI 读写/租约/操作恢复、有界内存审计、Node 便携分发及本地 stdio MCP 已实现，见[使用说明](REMOTE_AGENT_USAGE.md)。用户已通过 Linux 反向 SSH 物理串口读取及持续观测；完整 M1–M3 验收仍未通过。本文同时保留标明为后续的设计；完成状态以[开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)为准。网络 logs 和免运行时原生 CLI 尚未实现。
 
 ## 1. 目标与结论
 
@@ -33,6 +33,7 @@ MCP 不替代 API，SSH 不替代应用权限。暂不做虚拟 COM 驱动、远
 | `src/serial/serial-history.js` / `SerialHistory` | BigInt 序号/偏移、有界 raw/text、来源回执与游标 | 与显示桶、日志文件及插件恢复缓冲分别限额 |
 | `src/serial/serial-control.js` / `SerialControl` | 唯一发送队列、控制代次、TTL 租约与接管 | 全部本地/远程发送共用；端口 claim 与控制租约分开 |
 | `src/remote/operation-service.js` / `OperationService` | 有界操作、字面量等待、请求去重、结果查询/取消 | 操作快照不是独立审计 journal，不保证跨实例恢复 |
+| `src/remote/audit-journal.js` / `AuditJournal` | 独立有界事件、单调保留期、分页及实例内检查点 | 只保存允许列表元数据；无磁盘持久化或跨实例恢复 |
 | `main.js` / `serialService`、`queueSerialOutput` | 注入端口工厂，适配原始文件日志、吞吐历史、显示批处理及 IPC | 消费核心提供的时间/来源；不在显示队列重复编号或解码 |
 | `src/serial/serial-port-claims.js`、`serial-codec.js` | 分组端口互斥及 Text/Hex/编码/换行校验 | 继续复用现有逻辑，不另开端口或第二套发送编码 |
 | `src/log-codecs/decoder-source.js` | 本地来源映射、精确范围、run 轮换及进程退出等待 | 稳定网络投影、有界 logs 历史/脱敏仍待实现 |
@@ -276,7 +277,7 @@ CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 targ
 
 ### 5.1 原始数据优先
 
-每会话维护有界 RX 原始字节历史。当前 TX 长度/摘要、写入阶段及响应证据保留在 operation 快照中，控制变化通过本地回调/GUI 可观察；独立事件审计存储/查询尚未实现。原始 RX 不包含软件发送回显、时间戳前缀、行号、过滤结果或 GUI 颜色；硬件自身回显仍属于 RX。
+每会话维护有界 RX 原始字节历史。TX 长度/摘要、写入阶段及响应证据保留在 operation 快照中，独立 AuditJournal 另记控制/请求/操作与物理写入元数据，见第 11.1 节。原始 RX 不包含软件发送回显、时间戳前缀、行号、过滤结果或 GUI 颜色；硬件自身回显仍属于 RX。
 
 原始数据记录采用会话内递增的 `seq`，并带 `receivedAt`、`byteOffset` 和 `byteLength`；seq 和绝对 byteOffset 对外为 JSON 十进制字符串，receivedAt 为主机接收时刻的 Unix 毫秒安全整数。串口 data 回调的分块不是协议帧，不作为命令响应边界。超时与租约使用服务端单调时钟计时。此来源模型与日志解码共用，详见 `SERIAL_DATA_CONTRACT.md`。
 
@@ -349,6 +350,7 @@ CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 targ
 | 方法与路径 | 权限 | 行为 |
 | --- | --- | --- |
 | GET `/capabilities` | read | serviceId、实例、API 版本、实际限额、支持的编码/条件/功能 |
+| GET `/audit` | read（共享令牌主体） | 当前实例审计元数据；仅 start/cursor/maxEvents，有界即时分页，无过滤/长轮询 |
 | GET `/ports`（后续） | 未来 manage/read 策略待定 | 当前没有端口枚举路由 |
 | GET `/sessions` | read | 授权组内的物理连接/保留历史、端口路径、分组和控制状态 |
 | GET `/sessions/{id}` | read | 单会话状态；查看相当于附着，不重新打开端口 |
@@ -398,7 +400,7 @@ CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 targ
 | 401 / 403 | UNAUTHENTICATED / FORBIDDEN |
 | 404 | SESSION_NOT_FOUND、OPERATION_NOT_FOUND（也用于隐藏未授权对象） |
 | 409 | STALE_SESSION、LEASE_CONFLICT、LEASE_EXPIRED、BUSY、IDEMPOTENCY_CONFLICT |
-| 410 | HISTORY_GAP、RESULT_EXPIRED |
+| 410 | HISTORY_GAP、AUDIT_GAP、RESULT_EXPIRED |
 | 413 / 429 | PAYLOAD_TOO_LARGE / RATE_LIMITED、CAPACITY_EXCEEDED |
 | 503 | SERVICE_STOPPING、SERIAL_UNAVAILABLE |
 
@@ -442,7 +444,7 @@ exchange 在每会话的串行执行上下文内：
 
 `write_callback` 代表写回调完成；`drained` 代表本地发送排空，均不代表远端协议执行成功。发送报错、写后断连和进程退出可能造成部分/全部字节已经送出。标记 indeterminate 或在失败对象内标记 executionUnknown=true，不伪造 bytesWritten=0。
 
-取消只停止未提交工作与等待，不能承诺设备没有副作用。若确需设备 Ctrl+C，须另发显式字节并重新校验发送/控制权限；其证据遵循普通写操作，独立审计能力仍待实现。
+取消只停止未提交工作与等待，不能承诺设备没有副作用。若确需设备 Ctrl+C，须另发显式字节并重新校验发送/控制权限；其证据遵循普通写操作。取消后的晚到物理回调/drain 可另记审计事件，但不改变已冻结的 operation 终态。
 
 ### 8.1 去重与恢复
 
@@ -511,6 +513,7 @@ A 的 Agent 客户端启动适配器，适配器连接已经建立的 API 隧道
 | --- | --- | --- |
 | `serial_list_sessions` | 列会话 | 先观察并选定 sessionId |
 | `serial_read_output` | 分页/长轮询读 | 返回 nextCursor，不返回无限日志 |
+| `serial_read_audit` | 只读审计分页 | 仅 audit=true 时暴露，必填 serverInstanceId；缺失记录不证明未执行 |
 | `serial_acquire_control` | 申请租约 | 可能暂停人工/自动发送，有副作用 |
 | `serial_renew_control` / `serial_release_control` | 租约管理 | 只操作本主体租约 |
 | `serial_write` | 写操作 | 不表示设备完成执行 |
@@ -541,12 +544,42 @@ inputSchema 限定枚举、长度、必填字段和 additionalProperties；outpu
 - B 以 safeStorage 加密保存身份文件；加密不可用/basic_text 时拒绝启用。停用后可替换令牌，无法单独撤销一个客户端。A 只从各 target 的 tokenEnv 取令牌，普通配置/导出不保存令牌。
 - 校验 Host，拒绝所有带 Origin 的请求；无 Origin 的 CLI 仍须认证。默认不开放跨域浏览器访问，CORS 不能替代认证。
 - body、并发、等待器、缓存及速率均有界，拒绝任意文件路径、Shell、JS、renderer IPC 方法及全量配置读取。稳定 deviceAlias/USB 映射属于未来 manage，当前不自动换绑设备。
-- 当前 operation 保留会话、requestId、operationId、TX 长度/摘要和写入/响应证据；控制变化通过回调/GUI 可观察。独立审计 journal、存储及查询尚未实现，是 S6 剩余代码任务。审计目标仍是覆盖主体/控制/错误且不写令牌等秘密，完整 TX/RX 留存需用户另行启用。
-- 现有历史、操作及回执只在有界内存，不承诺断电事务恢复。仅 API 重启使游标/操作入口失效；物理连接及 raw 采集可持续，应用进程退出才丢失全部内存状态。
+- operation 保留会话、requestId、operationId、TX 长度/摘要和写入/响应证据；独立 AuditJournal 提供有界事件与只读 API/CLI/MCP 查询，具体范围见第 11.1 节。
+- 历史、操作、回执及审计只在有界内存，不承诺断电事务恢复。仅 API 重启使游标/操作入口失效并新建审计 journal；物理连接及 raw 采集可持续，应用进程退出才丢失全部内存状态。
 - GUI 的 Remote Agent 面板显示开关、回环地址、授权、控制者标签与剩余租约，并提供收回控制/恢复自动任务；需打开面板操作，不宣称收回按钮在所有页面始终可见。
 - 首版不改造 Electron 全面安全架构，但网络数据不能通过 innerHTML、脚本注入或任意 IPC 进入现有高权限 renderer。
 
 本地用户导入/执行解码脚本的许可与网络 read/write/manage 分开。仅当 B 明确允许该设备/投影向远程发布时开放 logs；默认不返回 ELF 绝对路径、启动参数、完整描述文件或插件 stderr。不新增远程脚本安装、ELF 上传下载、任意路径读取或切换全局 codec 的权限，具体边界见 `SERIAL_DATA_CONTRACT.md`。
+
+### 11.1 独立审计事件与读取
+
+每个 API 实例建立独立 AuditJournal。`features.audit=true` 声明查询能力，`capabilities.auditLimits` 返回实际预算；当前共享令牌的所有持有者共用一个主体和该实例可见范围，没有逐客户端隔离。记录范围：
+
+| type | 记录内容 |
+| --- | --- |
+| service | API started/stopped |
+| request | 已认证且命中允许列表的 POST：accepted、replayed 或 rejected，以及安全错误码 |
+| control | 读取授权组内、属于本 API owner 的租约变化，以及适用的本地收回/恢复自动任务 |
+| operation | 已接受操作的 accepted/running/终态、关联 ID、长度、摘要及证据 |
+| write | 物理 submitted/write_callback/drained 和最终结算；晚到证据可带 operationTerminal=true |
+
+事件固定包含十进制字符串 `seq`、Unix 毫秒 `receivedAt` 和 `type`。seq 内部使用 BigInt，保留时间使用单调时钟。其余仅复制允许列表标量：动作、`principal=shared-token|local|system`、requestId/operationId/sessionId/groupId、控制 generation、状态/阶段/结果/模式、安全大写错误码、TX SHA256/长度、响应长度、可空 bytesWritten 和少量状态布尔值。不复制令牌、leaseId、controller 标签、URL、路径、请求体、匹配条件、TX/RX 正文、响应正文或任意驱动错误消息。ID/分组名仍是调用者元数据，不得在其中放秘密。
+
+这不是通用访问/安全日志：GET、未知端点、未认证及 Host/限流拒绝不写事件，也不记录本地逐键 TX。不会为读取重新执行操作。操作终态保持冻结；审计中的晚到物理结算只补充驱动侧证据，不证明设备业务成功。
+
+| 审计预算 | 当前默认/上限 |
+| --- | --- |
+| 保留事件 | 4,096 项、编码后 2 MiB、最长 10 分钟，先到预算淘汰 |
+| 单事件 | 最大 4,096 字节 |
+| 读取页 | 默认 100 项，最多 256 项；审计 data 页预算 65,536 字节，预留 256 字节用于结果/检查点结构 |
+| 检查点 | 独立于 raw 历史，最多 256 个；创建后最长 10 分钟，可因容量更早淘汰，重复读取不续期 |
+
+64 KiB 约束审计 data 页，不包括外层 ok/meta HTTP 封装。接口只接受 `start=now|earliest`、不透明 `cursor`、`maxEvents=1..256`；默认 start=now，start 与 cursor 互斥，不接受过滤或长轮询。返回结构为 `{events,nextCursor,truncated}`，沿 nextCursor 翻页；同一有效检查点可重复读取。
+
+有效检查点之后的数据被淘汰时返回 HTTP 410 `AUDIT_GAP`，details 带 `earliestCursor`，调用者明确接受缺口后再继续。过期、其他 API 实例或 raw 历史的检查点返回 `CURSOR_INVALID`；不静默跳过，不跨实例迁移。
+
+审计无磁盘存储、跨重启归档或 GUI 查看器。API stop 在旧本地 journal 记录 stopped，但关闭后不能经网络读取；下次启动新建 journal。记录缺失/被淘汰、结果过期或实例变化均不能证明未执行，也不能据此重发未知变更。
+
 
 ## 12. 当前模块边界
 
@@ -557,6 +590,7 @@ src/serial/serial-session-service.js   分组连接/取消/清理、端口占用
 src/serial/serial-history.js           原始历史、时间/范围索引及字符视图
 src/serial/serial-control.js           唯一发送队列、TTL租约、fencing与接管
 src/remote/operation-service.js        去重、等待器、操作状态与取消
+src/remote/audit-journal.js            有界审计元数据、检查点、分页与AUDIT_GAP
 src/log-codecs/                       本地解码宿主与资源绑定，已接来源回执；网络投影待实现
 src/remote/api-server.js              HTTP路由、认证、边界校验和限额
 src/remote/api-contract.js            读取参数、共享限额和错误构造，非完整响应schema集合
@@ -600,7 +634,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 如启用 logs，另验证 GUI/API 载荷一致、一帧多记录与事件分页、raw/text/logs 各自游标和缺口、解码切换/崩溃、断开后 drain、资源路径与属性脱敏，以及只读请求不会启动或变更脚本。不可把已有 API 验收或 Pigweed 样例解码视为这些扩展已通过。
 
-已有源码回归基线为 Windows/Node20.16.0 下 960 项通过，模拟 API、子进程、包隔离和 Electron 冒烟分别见使用说明。用户已确认单目标 Linux 反向 SSH 读取 COM8/921600 及持续观测；未记录 Node 版本/时长/吞吐，不代表全部真实串口、故障或平台验收。此次文档核对不新增这些证据。
+最新源码回归为 Windows/Node20.16.0 下 **973 项通过，0 失败/取消/跳过**；本次新增 13 项审计测试，相关 56 项通过，覆盖预算/缺口、字段排除/组隔离、写入晚到证据、实例和关闭边界，隔离解包 CLI/MCP 查询通过。既有解码/RX/来源回归继续通过；此前模拟设备 Electron 冒烟不是本次新增硬件证据。用户已确认单目标 Linux 反向 SSH 读取 COM8/921600 及持续观测；未记录 Node 版本/时长/吞吐，不代表全部真实串口、故障或平台验收。
 
 ## 14. 已决策与待完成项
 
@@ -608,7 +642,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 待完成内容分开跟踪：
 
-- **剩余代码**：独立审计事件存储/查询；可选 S7B 网络 logs 发布、独立投影历史/分页及脱敏。多主体 ACL、免运行时 CLI 和远程 manage 按需后置。
+- **剩余代码**：可选 S7B 网络 logs 发布、独立投影历史/分页及脱敏。有界内存审计及 API/CLI/MCP 查询已实现；磁盘归档、多主体 ACL、免运行时 CLI 和远程 manage 按需后置。
 - **实机验收**：两个真实服务路由、错误目标、SSH/设备故障、受控写入/接管与完整 GUI/高吞吐。
 - **Agent/交付验收**：选定实际 MCP 客户端；Node >=22.12、Windows/Linux 目标平台和 B 桌面安装包。
 - **后续调优依据**：真实吞吐和慢读结果；在明确设备/指令上验证响应条件，设备业务成功规则不硬编码到通用 API。

@@ -58,8 +58,8 @@ function normalize(kind, body) {
     maxResponseBytes: kind === 'write' ? 0 : integer(body.maxResponseBytes, 65536, 1, OP_LIMITS.maxResponseBytes, 'maxResponseBytes') };
 }
 class OperationService {
-  constructor({ history, control, owner, limits = {}, now = () => performance.now() }) {
-    this.history = history; this.control = control; this.owner = owner; this.now = now;
+  constructor({ history, control, owner, audit, limits = {}, now = () => performance.now() }) {
+    this.history = history; this.control = control; this.owner = owner; this.audit = audit; this.now = now;
     this.limits = { ...OP_LIMITS, ...limits }; this.operations = new Map(); this.requests = new Map(); this.active = new Map(); this.reserved = 0;
     this.unsubscribeRX = history.subscribe(event => this.receive(event));
     this.unsubscribeControl = control?.subscribe(groupId => {
@@ -95,6 +95,13 @@ class OperationService {
       startCursor: op.startCursor, endCursor: op.endCursor || null, matched: op.matched,
       ...(op.reason && op.state !== 'succeeded' ? { error: { code: op.reason, message: 'Operation ended: ' + op.reason } } : {}) };
   }
+  record(op, type = 'operation', evidence = {}) {
+    this.audit?.append(type, { principal: 'shared-token', groupId: op.groupId, sessionId: op.sessionId,
+      requestId: op.requestId, operationId: op.id, action: op.input.kind, state: op.state,
+      writeStage: op.writeStage, bytesWritten: op.bytesWritten, payloadBytes: op.input.bytes?.length || 0,
+      payloadSha256: op.digest, responseBytes: op.responseBytes, operationTerminal: op.terminal,
+      executionUnknown: op.writeStage !== 'not_submitted' && op.state !== 'succeeded', ...evidence });
+  }
   submit(session, kind, body, requestId) {
     this.prune();
     const input = normalize(kind, body);
@@ -123,6 +130,7 @@ class OperationService {
       decoder: input.match?.type === 'text' ? iconv.getDecoder(input.match.encoding) : null, controller: new AbortController() };
     op.startCursor = this.history.cursor({ sessionId: session.id, view: 'raw', encoding: 'utf8', offset, pending: Buffer.alloc(0) });
     this.operations.set(op.id, op); this.requests.set(requestId, op.id); this.active.set(session.id, op); this.reserved += input.maxResponseBytes;
+    this.record(op);
     op.timer = setTimeout(() => this.finish(op, 'failed', 'TIMEOUT'), input.timeoutMs);
     // Registering active precedes both history replay and TX, including synchronous RX from port.write.
     queueMicrotask(() => this.run(op));
@@ -131,6 +139,7 @@ class OperationService {
   run(op) {
     if (op.terminal) return;
     op.state = 'running';
+    this.record(op);
     try {
       const session = this.history.get(op.sessionId);
       if (!session.connected) { this.finish(op, 'failed', 'SESSION_ENDED'); return; }
@@ -139,12 +148,18 @@ class OperationService {
         for (const record of session.records) { if (op.terminal) break; this.consume(op, record); }
         if (op.terminal || op.input.kind === 'wait-for') return;
       }
+      let writeStage = 'not_submitted', bytesWritten = null;
       this.control.writeRemote({ groupId: op.groupId, sessionId: op.sessionId, leaseId: op.input.leaseId, owner: this.owner,
         signal: op.controller.signal, onStage: stage => {
+          writeStage = stage;
+          if (stage !== 'submitted') bytesWritten = op.input.bytes.length;
+          this.record(op, 'write', { writeStage, bytesWritten, executionUnknown: true });
           if (op.terminal) return;
           op.writeStage = stage;
           if (stage === 'write_callback' || stage === 'drained') op.bytesWritten = op.input.bytes.length;
         } }, op.input.bytes).then(result => {
+        this.record(op, 'write', { outcome: 'settled', writeStage, bytesWritten,
+          ...(result.ok ? {} : { code: result.code }), executionUnknown: Boolean(result.executionUnknown) });
         if (op.terminal) return;
         if (!result.ok) this.finish(op, result.executionUnknown ? 'indeterminate' : 'failed', result.code);
         else { op.writeDone = true; if (op.input.kind === 'write' || op.matched) this.finish(op, 'succeeded', op.matched ? 'matched' : 'drained'); }
@@ -178,6 +193,7 @@ class OperationService {
     op.state = state; op.reason = reason; op.terminal = true; op.finishedAt = this.now(); op.completedAt = Date.now();
     clearTimeout(op.timer); op.controller.abort(); this.active.delete(op.sessionId);
     op.endCursor = this.history.cursor({ sessionId: op.sessionId, view: 'raw', encoding: 'utf8', offset: op.offset, pending: Buffer.alloc(0) });
+    this.record(op, 'operation', { code: state === 'succeeded' ? undefined : reason });
     // Retain only response evidence and request digest, never transmitted payload or decoder state.
     op.input.bytes = op.input.bytes ? { length: op.input.bytes.length } : null; op.tail = null; op.decoder = null;
   }

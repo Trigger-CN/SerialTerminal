@@ -45,9 +45,10 @@ class SerialControl {
       ...(state.lease ? { controller: state.lease.controller, expiresAt: state.lease.expiresAt } : {}) };
   }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-  changed(session, state, reason) {
+  changed(session, state, reason, lease = state.lease) {
     this.onChange({ groupId: session.groupId, sessionId: session.sessionId, reason, control: this.describe(state) });
-    for (const listener of [...this.listeners]) listener(session.groupId, reason);
+    const event = { sessionId: session.remoteSessionId, owner: lease?.owner, ...this.describe(state) };
+    for (const listener of [...this.listeners]) listener(session.groupId, reason, event);
   }
   revoke(session, state, reason) {
     const lease = state.lease;
@@ -56,7 +57,7 @@ class SerialControl {
     this.leases.delete(lease.id);
     state.lease = null;
     state.generation++;
-    this.changed(session, state, reason);
+    this.changed(session, state, reason, lease);
   }
   arm(session, state) {
     const lease = state.lease;
