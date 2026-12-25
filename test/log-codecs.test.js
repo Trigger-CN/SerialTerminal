@@ -40,7 +40,7 @@ test('source keeps partial input, switches at an ordered boundary and recovers u
   await source.select({ config: { codecId: 'fake' }, manifest: { capabilities: { live: true } } });
   source.push(Buffer.from('abc'), 100);
   await source.settled();
-  assert.equal(source.committed, 0);
+  assert.equal(source.committed, 0n);
   await source.select({ config: { codecId: 'plain' }, manifest: null });
   source.push(Buffer.from('d'), 200);
   await source.finish();

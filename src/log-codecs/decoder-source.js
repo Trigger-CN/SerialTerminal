@@ -9,10 +9,10 @@ class DecoderSource {
     this.queue = [];
     this.queueBytes = 0;
     this.retained = [];
-    this.received = 0;
-    this.committed = 0;
-    this.base = 0;
-    this.eventSeq = 0;
+    this.received = 0n;
+    this.committed = 0n;
+    this.base = 0n;
+    this.eventSeq = 0n;
     this.projectionId = randomUUID();
     this.worker = null;
     this.preloading = new Set();
@@ -24,10 +24,10 @@ class DecoderSource {
     this.scheduled = false;
     this.idleTimer = null;
   }
-  push(bytes, receivedAt = Date.now()) {
+  push(bytes, receivedAt = Date.now(), sourceRecord) {
     if (this.closed || !bytes.length) return;
     const copy = Buffer.from(bytes);
-    const entry = { start: this.received, end: this.received + copy.length, bytes: copy, receivedAt };
+    const entry = { start: this.received, end: this.received + BigInt(copy.length), bytes: copy, receivedAt, sourceRecord };
     this.received = entry.end;
     this.retained.push({ ...entry });
     this.queue.push({ type: 'data', entry });
@@ -84,7 +84,7 @@ class DecoderSource {
           this.codecId = task.prepared.config.codecId;
           this.base = this.committed;
           this.projectionId = randomUUID();
-          this.eventSeq = 0;
+          this.eventSeq = 0n;
           if (this.worker) this.worker.on('failed', error => { if (this.worker === task.next) this.fallback(error); });
           this.state = 'ready';
           this.report({ ready: task.next?.ready || null });
@@ -144,20 +144,30 @@ class DecoderSource {
     this.worker = null;
     await worker.close();
   }
+  sourceEvidence(start, end) {
+    const entries = this.retained.filter(entry => entry.end > start && entry.start < end);
+    const first = entries[0]?.sourceRecord, last = entries[entries.length - 1]?.sourceRecord;
+    if (!first || !last || entries.some(entry => !entry.sourceRecord || entry.sourceRecord.sessionId !== first.sessionId)) return {};
+    return { sourceSessionId: first.sessionId, sourceSeqRange: { first: first.seq, last: last.seq } };
+  }
   rawEvents(start, end) {
-    return this.retained.filter(entry => entry.end > start && entry.start < end).map(entry => ({
-      kind: 'raw', bytes: entry.bytes.subarray(Math.max(0, start - entry.start), Math.min(entry.bytes.length, end - entry.start)),
-      receivedAt: entry.receivedAt, sourceRange: { start: String(Math.max(start, entry.start)), end: String(Math.min(end, entry.end)) }
-    }));
+    return this.retained.filter(entry => entry.end > start && entry.start < end).map(entry => {
+      const from = start > entry.start ? start : entry.start, to = end < entry.end ? end : entry.end;
+      return { kind: 'raw', bytes: entry.bytes.subarray(Number(from - entry.start), Number(to - entry.start)),
+        receivedAt: entry.receivedAt, sourceRange: { start: String(from), end: String(to) },
+        ...(entry.sourceRecord ? { sourceSessionId: entry.sourceRecord.sessionId,
+          sourceSeqRange: { first: entry.sourceRecord.seq, last: entry.sourceRecord.seq } } : {}) };
+    });
   }
   accept(result) {
-    const end = this.base + result.committed;
+    const end = this.base + BigInt(result.committed);
     const events = result.units.flatMap(unit => {
-      const start = this.base + unit.start;
-      const stop = this.base + unit.end;
+      const start = this.base + BigInt(unit.start);
+      const stop = this.base + BigInt(unit.end);
       if (unit.kind === 'raw') return this.rawEvents(start, stop);
       const receivedAt = this.retained.find(entry => entry.start <= start && entry.end > start)?.receivedAt ?? Date.now();
-      return [{ kind: 'records', sourceRange: { start: String(start), end: String(stop) }, receivedAt, records: unit.records }];
+      return [{ kind: 'records', sourceRange: { start: String(start), end: String(stop) }, receivedAt,
+        ...this.sourceEvidence(start, stop), records: unit.records }];
     });
     for (const diagnostic of result.diagnostics) events.push({ kind: 'diagnostic', message: diagnostic.message, code: diagnostic.code || 'DECODE_WARNING', receivedAt: Date.now() });
     this.emit(events);
@@ -169,7 +179,7 @@ class DecoderSource {
     this.retained = this.retained.filter(entry => entry.end > end);
     const first = this.retained[0];
     if (first && first.start < end) {
-      first.bytes = first.bytes.subarray(end - first.start);
+      first.bytes = first.bytes.subarray(Number(end - first.start));
       first.start = end;
     }
   }

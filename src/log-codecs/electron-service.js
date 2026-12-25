@@ -177,9 +177,9 @@ function createLogCodecService({ ipcMain, dialog, getWindow, builtinDirectory, g
     async drain() {
       await Promise.all(Array.from(connections.values(), connection => finish(connection.groupId, connection.sessionId)));
     },
-    push(groupId, sessionId, bytes, receivedAt) {
+    push(groupId, sessionId, bytes, receivedAt, sourceRecord) {
       const connection = connections.get(groupId);
-      if (connection?.sessionId === sessionId) connection.source.push(bytes, receivedAt);
+      if (connection?.sessionId === sessionId) connection.source.push(bytes, receivedAt, sourceRecord);
     },
     dispose() {
       for (const job of offlineJobs.values()) { job.cancelled = true; job.cancel?.(); }

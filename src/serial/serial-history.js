@@ -101,6 +101,8 @@ class SerialHistory {
     }
     this.notify(id);
     this.publish({ type: 'rx', sessionId: id, record });
+    return Object.freeze({ sessionId: id, seq: String(record.seq), byteOffset: String(record.start),
+      byteLength: bytes.length, receivedAt });
   }
   dropFirst(s) {
     const record = s.records.shift();

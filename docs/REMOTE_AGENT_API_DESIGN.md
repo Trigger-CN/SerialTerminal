@@ -560,7 +560,7 @@ mcp/                                 stdio 工具映射和版本协商
 
 服务通过事件通知 GUI/日志，不在核心内依赖 mainWindow。现有 SerialPortClaimTable 和 codec 继续复用；对外 sessionId 在服务层映射内部代际值。实施时优先小步提取，不顺带重写工作区、图表或现有日志系统。发布 CLI 时只打包所需客户端模块，不因 CLI 引入 serialport/node-pty 重编译需求。
 
-现有 DecoderSource 的 retained 仅保留解码尚需的输入，提交后释放，不能作 API 历史；raw/records/diagnostic/boundary 内部事件也不是稳定网络 schema。统一接收 journal、来源 seq 索引、投影历史和网络脱敏仍待实现。GUI drain/ack 不代表远程读取或持久化确认。
+当前SerialHistory在解码前编号，并向本地DecoderSource传入冻结的session/seq/偏移/时间回执。raw/records带sourceSessionId/sourceSeqRange；宿主绝对范围和eventSeq使用BigInt并序列化为十进制字符串。插件run仍用安全number，越界前OFFSET_LIMIT回退原字节，自动轮换run后续实现。DecoderSource.retained只保留解码未提交输入，不能作API历史；内部事件仍不是稳定网络schema，投影历史和网络脱敏待实现。GUI drain/ack不代表远程读取或持久化确认。
 
 ## 13. 实施顺序与验收
 

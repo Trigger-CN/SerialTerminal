@@ -204,6 +204,9 @@ class ExternalDecoder extends EventEmitter {
   }
   async feed(bytes, reason) {
     const offset = this.offset;
+    if (!Number.isSafeInteger(offset) || offset < 0 || bytes.length > Number.MAX_SAFE_INTEGER - offset) {
+      throw codecError('OFFSET_LIMIT', 'Decoder run offset limit reached; showing original bytes until a new run is selected');
+    }
     this.offset += bytes.length;
     const result = await this.request('feed', { offset, data: bytes.toString('base64'), ...(reason ? { reason } : {}) });
     validateResult(result, this.committed, this.offset);

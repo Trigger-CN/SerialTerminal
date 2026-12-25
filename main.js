@@ -3307,8 +3307,8 @@ function queueSerialOutput(session, data, sessionId) {
     session.outputBuckets.set(sessionId, entries);
   }
   const receivedAt = Date.now();
-  if (session.remoteSessionId) remoteService.history.push(session.remoteSessionId, data, receivedAt);
-  logCodecService.push(session.groupId, sessionId, data, receivedAt);
+  const sourceRecord = session.remoteSessionId ? remoteService.history.push(session.remoteSessionId, data, receivedAt) : undefined;
+  logCodecService.push(session.groupId, sessionId, data, receivedAt, sourceRecord);
   entries.push({ data: Buffer.from(data), receivedAt });
   if (!session.outputFlushScheduled) {
     session.outputFlushScheduled = true;

@@ -1,6 +1,6 @@
 # 串口原始数据、日志解码与远程读取共用契约
 
-状态：跨设计审核后的契约草案，尚未实现。本文定义两套方案共用的数据语义；HTTP/CLI/MCP 入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。本文不将任一设计草案描述为现有产品能力。
+状态：共用契约部分落地。已实现原始RX有界历史、会话/seq/绝对偏移回执与本地解码来源映射，宿主偏移/eventSeq精确计数；网络logs投影、脱敏及自动run轮换仍为设计目标。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
 
 ## 1. 审核结论与共用范围
 
@@ -40,6 +40,10 @@ flowchart TB
 - raw 不混入软件 TX 回显、GUI 前缀、过滤结果、审计或插件 stderr。设备硬件回显属于真实 RX；原始分块不代表帧边界。
 - 插件仍使用每 run 从 0 开始的安全整数 offset/start/end/committed，宿主以 run 的绝对起点转换到会话范围。接近安全整数极限前须结束当前 run 并建立新映射，不能发生静默精度损失。
 - 插件请求 id、原始 seq、投影 eventSeq 分别编号，不能相互替代。cursor 由 API 产生并保持不透明，插件永不产生或验证 API cursor。
+
+当前实现：`SerialHistory.push`返回冻结的 `{sessionId, seq, byteOffset, byteLength, receivedAt}` 回执，由主进程传给解码，避免重新分配编号。内部raw/records事件增加 `sourceSessionId`（原始历史会话）和 `sourceSeqRange`，不改GUI原有数值连接代次；raw切片仍引用原seq，records覆盖多个接收记录时保留首末seq和首字节时间。该索引随未提交解码输入有界保留，raw历史淘汰不伪造索引丢失，也不保证原始字节仍可远程回放。离线/无历史来源不伪造物理session或seq。
+
+宿主received/committed/base/eventSeq使用BigInt，仅有界缓冲内部差值转number；JSON范围与eventSeq为十进制字符串。插件feed在run offset即将超出Number.MAX_SAFE_INTEGER时抛OFFSET_LIMIT，宿主诊断并回退原始字节；不会发送不精确offset。自动新run尚未实现，重新选择解码器会以新run从0开始。
 
 共享的原始存储不等于所有消费者永久持有同一缓冲：远程历史可淘汰并报告 HISTORY_GAP；插件保留恢复区、等待器和字符检查点各有预算。可用引用计数/切片减少复制，但不得让一个读者无界 pin 住全会话，也不得在插件尚需恢复时释放唯一原始副本。只有开启且写入成功的 raw 文件才是长期回放来源。
 
@@ -145,4 +149,4 @@ API read 权限也不应自动扩大为任意解码输出权限：本地适配�
 
 验收补充：GUI/API 对同一投影字段一致；字符与 Pigweed 帧跨包；一帧多记录且分页不重不漏；seq/绝对偏移字符串与run数值映射；codec 切换时 raw cursor 有效而 logs 不跨投影；解码迟到不匹配写前数据；旧连接drain可读而lease已失效；slow reader不阻塞RX；raw与投影分别淘汰；字段脱敏、资源/启动路径不泄漏；无权通过只读请求启动脚本；API禁用不停止本地解码；单条事件膨胀和响应字节/记录双预算。
 
-本次为设计交叉审核与文档补充，尚未执行上述运行验收。
+最近增量验证：新增4项共享来源证据测试、全量918项通过；覆盖延迟解码/历史淘汰、跨seq与首字节时间、部分提交/codec切换、超安全整数宿主计数、插件run越界回退、主进程入流及重连。网络logs投影和完整S2/S7B验收仍未完成。
