@@ -543,22 +543,22 @@ inputSchema 限定枚举、长度、必填字段和 additionalProperties；outpu
 
 ## 12. 建议模块边界
 
-以下为远程功能的候选边界；`src/log-codecs/` 已有本地实现，其余不因本表存在而视为已实现。详细任务与现有模块复用范围见开发计划 S2、S7B。
+当前连接、历史、发送仲裁和远程适配的模块边界如下；连接核心已从main提取，RX分发和稳定网络日志投影仍待后续。详细任务与复用范围见开发计划S2、S7B。
 
 ```text
-src/serial/serial-session-service.js   连接、仲裁、统一写入口及事件
-src/serial/serial-history.js           共用原始历史、时间/范围索引及字符视图；日志投影独立限额
-src/serial/serial-control-leases.js    主体、TTL、fencing 与接管
-src/serial/serial-operations.js        去重、等待器、操作状态与取消
-src/log-codecs/                       已有解码宿主与资源绑定；待接共享接收源和对外投影映射
-src/remote/api-server.js              HTTP 路由、认证、边界校验和限额
+src/serial/serial-session-service.js   分组连接/取消/清理、代次、端口占用，持有SerialControl
+src/serial/serial-history.js           原始历史、时间/范围索引及字符视图
+src/serial/serial-control.js           唯一发送队列、TTL租约、fencing与接管
+src/remote/operation-service.js        去重、等待器、操作状态与取消
+src/log-codecs/                       本地解码宿主与资源绑定，已接来源回执；网络投影待实现
+src/remote/api-server.js              HTTP路由、认证、边界校验和限额
 src/remote/api-contract.js            API schema、错误码和功能描述
-src/remote/api-client.js              CLI/MCP 共用客户端
-cli/                                 命令解析、JSON/NDJSON 展示
-mcp/                                 stdio 工具映射和版本协商
+src/remote/api-client.js              CLI/MCP共用客户端
+src/remote/mcp-*.js                   A侧本地stdio工具映射和版本协商
+cli/                                 命令解析、JSON/NDJSON展示
 ```
 
-服务通过事件通知 GUI/日志，不在核心内依赖 mainWindow。现有 SerialPortClaimTable 和 codec 继续复用；对外 sessionId 在服务层映射内部代际值。实施时优先小步提取，不顺带重写工作区、图表或现有日志系统。发布 CLI 时只打包所需客户端模块，不因 CLI 引入 serialport/node-pty 重编译需求。
+SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWindow或IPC；端口工厂由main注入。它复用SerialPortClaimTable和SerialControl，物理close先结束历史/租约，旧decoder异步drain后才完成日志及GUI通知，同组重连等待该收尾并再次检查取消。main仍维护RX历史/解码分发、显示批处理、吞吐历史和日志文件，不将该增量视为完整S2。发布CLI时只打包所需客户端模块，不引入serialport/node-pty重编译需求。
 
 当前SerialHistory在解码前编号，并向本地DecoderSource传入冻结的session/seq/偏移/时间回执。raw/records带sourceSessionId/sourceSeqRange；宿主绝对范围和eventSeq使用BigInt并序列化为十进制字符串。插件run用安全number，在输入预算耗尽后继续feed前同配置自动轮换；旧finish完整结算，新run从0映射到连续绝对边界，保持原始session/cursor、projectionId与eventSeq。插件帧状态不迁移；失败按既有边界回退原字节。DecoderSource.retained只保留解码未提交输入，不能作API历史；内部事件（含run-boundary）仍不是稳定网络schema，投影历史和网络脱敏待实现。GUI drain/ack不代表远程读取或持久化确认。
 

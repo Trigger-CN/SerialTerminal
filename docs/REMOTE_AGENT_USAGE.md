@@ -174,13 +174,13 @@ HISTORY_GAP 返回 earliestCursor 和 decoderReset=true：调用者决定是否�
 
 ## 8. 实现与验证范围
 
-本地全量927项通过，0失败/取消/跳过；含7项MCP、4项共享来源证据及9项run轮换测试。最新增量覆盖安全预算前轮换、来源/绝对范围/投影连续、跨run字符、失败与断连/队列压力及真实本地Python JSONL多进程。包隔离测试验证独立目录、内容哈希、无项目依赖、子进程读取中文和MCP列会话。本机Windows/Node20.16.0；目标Node>=22.12未在本机验证，大数测试不等同自然累积至偏移上限的硬件验收。
+本地全量938项通过，0失败/取消/跳过；新增11项独立连接核心测试，相关59项通过，覆盖无窗口读写、分组/代次/claim、异步取消、旧drain后重连及历史容量失败。既有7项MCP、4项来源证据、9项run轮换及包隔离测试继续通过，包含真实本地Python JSONL多进程和隔离CLI/MCP子进程。本机Windows/Node20.16.0；目标Node>=22.12未在本机验证，大数测试不等同自然累积至偏移上限的硬件验收。
 
 隔离配置下Electron冒烟验证真实safeStorage、读取/控制/独立写授权、HTTP租约exchange与drain、接管/恢复及API启停，加载生产CSS并检查截图。设备由模拟端口提供；不是完整主窗口、物理串口或安装包验收。
 
 用户实机报告：Linux服务器A经反向SSH连接B，通过令牌和服务身份核对，读取COM8（921600）实际设备日志，持续观测验证通过。未提供Node版本、观测时长或吞吐测量，不能扩展为Node22/性能验收。控制租约、写入、隧道故障及重连未实测。
 
-已补齐本地解码的sourceSessionId/sourceSeqRange、BigInt绝对计数及插件run安全预算下自动轮换；raw游标、projectionId和eventSeq连续，插件半帧由旧finish结算，解析状态不迁移，失败回退原字节。未开启网络logs。尚未完成：完整串口核心提取、高吞吐/故障/桌面安装包验证、多主体ACL、原生免运行时CLI、MCP实际Agent互通及网络logs。
+连接/取消/清理已迁入无窗口依赖的SerialSessionService，GUI和远程控制共用同一会话及SerialControl；RX分发和显示批处理仍由main适配。共享来源、BigInt绝对计数和自动run轮换已实现，插件半帧状态不迁移，失败回退原字节。尚未完成：完整S2/稳定投影、网络logs、高吞吐/故障/桌面安装包验证、多主体ACL、原生免运行时CLI及MCP实际Agent互通。本轮没有新增实机验收。
 
 ## 9. 本地 stdio MCP
 

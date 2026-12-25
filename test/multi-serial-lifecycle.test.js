@@ -67,7 +67,7 @@ test('Shell logging remains opt-in and closing its sessions does not close seria
 
 test('reconnect retains the new claim and rejects another group', async () => {
   const f = createFixture(); await f.connect('default','COM_A'); await f.connect('default','COM_A');
-  assert.equal(f.run("serialPortClaims.ownerOf('COM_A')"),'default');
+  assert.equal(f.run("serialService.claims.ownerOf('COM_A')"),'default');
   await assert.rejects(f.connect('g-1','COM_A'), /SERIAL_PORT_IN_USE/);
   assert.equal(f.ports.filter(p=>p.isOpen).length,1);
 });
@@ -77,7 +77,7 @@ test('failed log flush prevents changing a group port and preserves its pending 
   f.run("writeLog('PENDING','default')"); f.fail('COM_A');
   await assert.rejects(f.connect('default','COM_B'), /Failed to flush/);
   assert.equal(f.run("getSerialSession('default').portPath"),'COM_A');
-  assert.equal(f.run("serialPortClaims.ownerOf('COM_B')"),null);
+  assert.equal(f.run("serialService.claims.ownerOf('COM_B')"),null);
   f.fail(''); await f.connect('default','COM_B'); f.run('flushPendingLogs()');
   assert.match(f.text('COM_A'), /PENDING/); assert.doesNotMatch(f.text('COM_B'), /PENDING/);
 });
@@ -86,14 +86,14 @@ test('duplicate opening is rejected without changing claims; cancellation closes
   const f=createFixture(); f.deferOpen(true);
   const pending=f.connect('default','COM_A');
   await assert.rejects(f.connect('default','COM_B'), /already in progress/);
-  assert.equal(f.run("serialPortClaims.ownerOf('COM_A')"),'default');
-  assert.equal(f.run("serialPortClaims.ownerOf('COM_B')"),null);
+  assert.equal(f.run("serialService.claims.ownerOf('COM_A')"),'default');
+  assert.equal(f.run("serialService.claims.ownerOf('COM_B')"),null);
   await f.waitForPort();
   f.listeners['disconnect-serial']({}, {groupId:'default'});
-  assert.equal(f.run("serialPortClaims.ownerOf('COM_A')"),'default');
+  assert.equal(f.run("serialService.claims.ownerOf('COM_A')"),'default');
   f.ports[0].finishOpen(null);
   await assert.rejects(pending,/cancelled/);
-  assert.equal(f.ports[0].isOpen,false); assert.equal(f.run('serialPortClaims.size()'),0);
+  assert.equal(f.ports[0].isOpen,false); assert.equal(f.run('serialService.claims.size()'),0);
   assert.equal(f.events.some(e=>e[0]==='serial-throughput-update' && e[1].connected),false);
 });
 
@@ -101,7 +101,7 @@ test('open failure releases claim for the next connection', async () => {
   const f=createFixture(); f.deferOpen(true); const pending=f.connect('default','COM_A');
   await f.waitForPort();
   f.ports[0].finishOpen(new Error('open failed')); await assert.rejects(pending);
-  assert.equal(f.run('serialPortClaims.size()'),0);
+  assert.equal(f.run('serialService.claims.size()'),0);
 });
 
 
@@ -112,8 +112,8 @@ test('old port stays claimed while close is pending and close failure preserves 
   const switching=f.connect('default','COM_B');
   await assert.rejects(f.connect('g-1','COM_A'),/SERIAL_PORT_IN_USE/);
   finishClose(new Error('close failed'));await assert.rejects(switching,/close failed/);
-  assert.equal(f.run("serialPortClaims.ownerOf('COM_A')"),'default');
-  assert.equal(f.run("serialPortClaims.ownerOf('COM_B')"),null);
+  assert.equal(f.run("serialService.claims.ownerOf('COM_A')"),'default');
+  assert.equal(f.run("serialService.claims.ownerOf('COM_B')"),null);
   assert.equal(old.isOpen,true);
 });
 
@@ -121,7 +121,7 @@ test('same-port close failure restores the live connection claim',async()=>{
   const f=createFixture();await f.connect('default','COM_A');
   f.ports[0].close=callback=>callback(new Error('close failed'));
   await assert.rejects(f.connect('default','COM_A'),/close failed/);
-  assert.equal(f.run("serialPortClaims.ownerOf('COM_A')"),'default');
+  assert.equal(f.run("serialService.claims.ownerOf('COM_A')"),'default');
   await assert.rejects(f.connect('g-1','COM_A'),/SERIAL_PORT_IN_USE/);
 });
 

@@ -14,7 +14,7 @@ const { t, getLanguage, DEFAULT_LANGUAGE } = require('./src/common/i18n');
 const { createLogCodecService } = require('./src/log-codecs/electron-service');
 const { createRemoteService } = require('./src/remote/electron-service');
 const { buildSerialWriteBuffer } = require('./src/serial/serial-codec');
-const { SerialControl } = require('./src/serial/serial-control');
+const { SerialSessionService } = require('./src/serial/serial-session-service');
 const { normalizeFontWeight, normalizeIntegerSetting } = require('./src/common/config-values');
 const { normalizeBaudRate, normalizeCustomBaudRates, isStandardBaudRate } = require('./src/serial/baud-rates');
 const { normalizeSearchHistory } = require('./src/common/search-history');
@@ -24,7 +24,6 @@ const {
 } = require('./src/serial/serial-groups-config');
 const { WORKSPACE_CONFIG_VERSION, migrateWorkspaceLayoutConfig } = require('./src/workspace/workspace-layout-state');
 const { cleanupExpiredLogFiles } = require('./src/log/log-cleanup');
-const { SerialPortClaimTable, normalizePortKey } = require('./src/serial/serial-port-claims');
 const { formatLocalDate, getLogDirectory, buildPortLogFolderName: buildPortFolderName } = require('./src/log/log-directory');
 const { ChartParserWorkerClient, discoverChartFieldsInWorker } = require('./src/chart/chart-parser-worker-client');
 const {
@@ -2298,12 +2297,7 @@ function drainDecodersForExit({ quit = true } = {}) {
   if (decoderShutdownPromise) return decoderShutdownPromise;
   decoderShutdownPromise = (async () => {
     await remoteService.stop();
-    for (const session of serialSessions.values()) {
-      session.cancelConnect = true;
-      session.sessionId++;
-      if (session.port?.isOpen) session.port.close();
-      else if (!session.connectInProgress) cleanupSerialConnection(null, null, session.groupId);
-    }
+    for (const session of serialSessions.values()) serialService.disconnect(session.groupId);
     await logCodecService.drain();
     await Promise.all(Array.from(serialSessions.values(), session => session.decoderDrain));
   })().catch(error => log.error('Decoder shutdown failed:', error)).finally(() => {
@@ -3149,64 +3143,74 @@ const remoteService = createRemoteService({
   getSessions: () => [...serialSessions.values()]
 });
 
-const serialSessions = new Map();
-const serialControl = new SerialControl({
-  getSession: groupId => getSerialSession(groupId),
-  onChange: update => {
+const serialService = new SerialSessionService({
+  createPort: options => new SerialPort(options), history: remoteService.history, decoder: logCodecService,
+  getReceiveCodec: groupId => currentConfig.serialGroups?.find(group => group.id === groupId)?.receiveCodec,
+  onCreateSession: session => {
+    // Display state stays local to the desktop adapter; the core owns connection state.
+    // 输出队列按sessionId分桶，不将不同连接字节合进同一条IPC消息。
+    session.outputBuckets = new Map();
+    session.outputFlushScheduled = false;
+    resetThroughputState(session);
+  },
+  beforeConnect: session => {
+    const groupId = session.groupId;
+    const rawOk = flushRawBinaryLogSync(groupId);
+    const textOk = currentConfig.saveAllTabsLogToFiles
+      ? saveAllTabLogs({ groupId, notify: false })
+      : closeMainLogSession({ groupId, notify: false });
+    if (!rawOk || !textOk) throw new Error('Failed to flush pending serial logs');
+    resetEmptyLogPaths({ groupId });
+    session.outputBuckets = new Map();
+  },
+  onConnected: (session, { path, baudRate, dataBits, stopBits }) => {
+    writeLog(`\r\n[SERIAL CONNECTED] ${path} ${baudRate} ${dataBits}N${stopBits}\r\n`, session.groupId);
+    initializeThroughputState(session);
+  },
+  onData: (session, data, connectionSessionId) => {
+    bufferRawSerialBytes(data, session.groupId);
+    queueSerialOutput(session, data, connectionSessionId);
+  },
+  onError: (session, error, connectionSessionId) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('serial-error', error.message, { groupId: session.groupId, sessionId: connectionSessionId });
+    }
+    writeLog(`\n[SERIAL ERROR] ${error.message}\n`, session.groupId);
+  },
+  onDisconnected: (session, message) => {
+    if (message) writeLog('\r\n[SERIAL DISCONNECTED]\r\n', session.groupId);
+    resetThroughputState(session, false);
+    sendThroughputUpdate(session);
+    flushRawBinaryLogSync(session.groupId);
+    flushSerialOutputQueue();
+  },
+  onDrained: (session, message) => {
+    if (currentConfig.saveAllTabsLogToFiles) saveAllTabLogs({ groupId: session.groupId, notify: false });
+    else closeMainLogSession({ groupId: session.groupId, notify: false });
+    resetEmptyLogPaths({ groupId: session.groupId });
+    notifySerialDisconnected(message, session.groupId);
+  },
+  onWarning: error => log.warn('Remote history unavailable for this connection:', error.message),
+  onControlChange: update => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('serial-control-changed', update);
   }
 });
-// 同一个物理端口同一时刻只允许一个分组占用。驱动通常会拒绝重复打开，
-// 但那不是应用保证（部分虚拟串口/复合设备允许共享打开），因此在应用层显式拦住。
-const serialPortClaims = new SerialPortClaimTable();
+const serialSessions = serialService.sessions;
+const serialControl = serialService.control;
 const THROUGHPUT_SAMPLE_MS = 1000;
 const THROUGHPUT_HISTORY_LENGTH = 30;
 let throughputTimer = null;
 
 function normalizeSerialGroupId(value) {
-  const id = typeof value === 'string' ? value.trim() : '';
-  return id || DEFAULT_SERIAL_GROUP_ID;
-}
-
-function createSerialSession(groupId, portPath) {
-  return {
-    groupId,
-    portPath: typeof portPath === 'string' ? portPath : '',
-    port: null,
-    sessionId: 0,
-    sendEncoding: 'utf8',
-    newlineMode: 'crlf',
-    cleanupComplete: true,
-    connectInProgress: false,
-    claimToken: null,
-    cancelConnect: false,
-    // 输出队列按 sessionId 分桶：不同会话的字节永远不会合进同一条 IPC 消息。
-    outputBuckets: new Map(),
-    outputFlushScheduled: false,
-    throughput: {
-      connected: false,
-      rxCurrentBytes: 0,
-      txCurrentBytes: 0,
-      rxHistory: createEmptyThroughputHistory(),
-      txHistory: createEmptyThroughputHistory()
-    }
-  };
+  return serialService.normalizeGroupId(value);
 }
 
 function getSerialSession(groupId) {
-  return serialSessions.get(normalizeSerialGroupId(groupId)) || null;
+  return serialService.get(groupId);
 }
 
 function getOrCreateSerialSession(groupId, portPath) {
-  const id = normalizeSerialGroupId(groupId);
-  let session = serialSessions.get(id);
-  if (!session) {
-    session = createSerialSession(id, portPath);
-    serialSessions.set(id, session);
-  } else if (typeof portPath === 'string' && portPath) {
-    session.portPath = portPath;
-  }
-  return session;
+  return serialService.getOrCreate(groupId, portPath);
 }
 
 
@@ -3316,40 +3320,6 @@ function queueSerialOutput(session, data, sessionId) {
   }
 }
 
-function cleanupSerialConnection(message = null, port = null, groupId = DEFAULT_SERIAL_GROUP_ID) {
-  const session = getSerialSession(groupId);
-  if (!session) {
-    // 没有该分组的会话时，保持旧行为：仍通知一次断开，避免 UI 卡在已连接状态。
-    notifySerialDisconnected(message || 'Serial port disconnected', groupId);
-    return;
-  }
-  // 只丢弃不属于本分组、或不属于当前连接的事件；其他分组的事件不得被误判为幽灵事件。
-  if (port && port !== session.port) return;
-  if (session.cleanupComplete) return session.decoderDrain;
-  session.cleanupComplete = true;
-  serialControl.disconnect(groupId);
-  if (session.remoteSessionId) remoteService.history.close(session.remoteSessionId);
-  session.sessionId++;
-  serialPortClaims.releasePort(session.groupId, session.portPath, session.claimToken);
-  session.claimToken = null;
-  resetThroughputState(session, false);
-  sendThroughputUpdate(session);
-  flushRawBinaryLogSync(session.groupId);
-  const disconnectMsg = message || 'Serial port disconnected';
-  session.port = null;
-  flushSerialOutputQueue();
-  session.decoderDrain = (async () => {
-    await logCodecService.finish(session.groupId, session.connectionSessionId);
-    if (currentConfig.saveAllTabsLogToFiles) {
-      saveAllTabLogs({ groupId: session.groupId, notify: false });
-    } else {
-      closeMainLogSession({ groupId: session.groupId, notify: false });
-    }
-    resetEmptyLogPaths({ groupId: session.groupId });
-    notifySerialDisconnected(disconnectMsg, session.groupId);
-  })();
-  return session.decoderDrain;
-}
 
 function writeSerialPayload(request) {
   const groupId = normalizeSerialGroupId(request?.groupId);
@@ -3374,127 +3344,7 @@ ipcMain.handle('list-ports', async () => {
   return await SerialPort.list();
 });
 
-ipcMain.handle('connect-serial', async (event, options = {}) => {
-  const { path, baudRate, dataBits, stopBits, parity, encoding, sendEncoding, newlineMode } = options;
-  const groupId = normalizeSerialGroupId(options.groupId);
-  const session = getOrCreateSerialSession(groupId);
-  if (session.connectInProgress) throw new Error('A serial connection attempt is already in progress');
-  // 端口占用必须**在**动本分组旧连接之前判：否则把 g-1 从 COM6 换到已被 g-2
-  // 占用的 COM7 时，会先把 g-1 的 COM6 断开，才发现不能连，白白丢了一条好连接。
-  const claim = serialPortClaims.claim(groupId, path, { retainExisting: true });
-  if (!claim.ok) {
-    if (claim.reason === 'port-in-use') {
-      // 用固定 token 回传，让渲染层能翻译成本地化的友好提示；
-      // 同时保留人能看懂的英文句子，方便日志排查。
-      throw new Error(`SERIAL_PORT_IN_USE|${normalizePortKey(path)}|${claim.ownerGroupId}|Port ${normalizePortKey(path)} is already opened by serial group \`${claim.ownerGroupId}\``);
-    }
-    throw new Error('No serial port selected');
-  }
-  session.connectInProgress = true;
-  session.cancelConnect = false;
-  try {
-    // 只影响本分组：其他分组已打开的端口不会被关闭。
-    if (session.port && session.port.isOpen) {
-      const oldPort = session.port;
-      await new Promise((resolve, reject) => oldPort.close(error => error ? reject(error) : resolve()));
-      await cleanupSerialConnection(null, oldPort, groupId);
-    } else if (session.port && !session.cleanupComplete) {
-      throw new Error('A serial port is still opening');
-    }
-    if (session.cancelConnect) throw new Error('Serial connection cancelled');
-    if (session.decoderDrain) await session.decoderDrain;
-    const rawOk = flushRawBinaryLogSync(groupId);
-    const textOk = currentConfig.saveAllTabsLogToFiles
-      ? saveAllTabLogs({ groupId, notify: false })
-      : closeMainLogSession({ groupId, notify: false });
-    if (!rawOk || !textOk) throw new Error('Failed to flush pending serial logs');
-    resetEmptyLogPaths({ groupId });
-
-    session.sendEncoding = oneOf(sendEncoding || encoding, SERIAL_ENCODINGS, 'utf8');
-    session.newlineMode = newlineMode || 'crlf';
-    session.cleanupComplete = false;
-    session.sessionId++;
-    const connectionSessionId = session.sessionId;
-    session.connectionSessionId = connectionSessionId;
-    session.rendererRequestId = options.requestId;
-    session.outputBuckets = new Map();
-    session.claimToken = claim.token;
-    await logCodecService.start(groupId, connectionSessionId, options.receiveCodec || currentConfig.serialGroups?.find(group => group.id === groupId)?.receiveCodec, options.requestId);
-    if (session.cancelConnect) throw new Error('Serial connection cancelled');
-
-    return await new Promise((resolve, reject) => {
-    const port = new SerialPort({
-        path,
-        baudRate: parseInt(baudRate),
-        dataBits: parseInt(dataBits || 8),
-        stopBits: parseFloat(stopBits || 1),
-        parity: parity || 'none',
-        autoOpen: false
-    });
-    session.port = port;
-    session.portPath = path || session.portPath;
-
-    port.open((err) => {
-        if (err) {
-            serialPortClaims.releasePort(groupId, path, claim.token);
-            cleanupSerialConnection(null, port, groupId);
-            reject(err.message);
-            return;
-        }
-        if (session.cancelConnect || session.port !== port || session.sessionId !== connectionSessionId) {
-          port.close(error => {
-            if (error) { reject(error); return; }
-            cleanupSerialConnection(null, port, groupId);
-            reject(new Error('Serial connection cancelled'));
-          });
-          return;
-        }
-        try {
-          session.remoteSessionId = remoteService.history.open({ groupId, portPath: path,
-            serialOptions: { baudRate: Number(baudRate), dataBits: Number(dataBits || 8), stopBits: Number(stopBits || 1), parity: parity || 'none' } });
-        } catch (error) {
-          session.remoteSessionId = null;
-          log.warn('Remote history unavailable for this connection:', error.message);
-        }
-        writeLog(`\r\n[SERIAL CONNECTED] ${path} ${baudRate} ${dataBits}N${stopBits}\r\n`, groupId);
-        initializeThroughputState(session);
-        resolve({ ok: true, sessionId: connectionSessionId, groupId });
-    });
-
-        port.on('data', (data) => {
-      if (session.port !== port || session.cleanupComplete || session.sessionId !== connectionSessionId) return;
-      session.throughput.rxCurrentBytes += data.length;
-      bufferRawSerialBytes(data, groupId);
-          queueSerialOutput(session, data, connectionSessionId);
-    });
-
-    port.on('error', (err) => {
-      if (session.port !== port || session.cleanupComplete) return;
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('serial-error', err.message, { groupId, sessionId: connectionSessionId });
-      }
-      writeLog(`\n[SERIAL ERROR] ${err.message}\n`, groupId);
-    });
-
-    port.on('close', () => {
-      if (session.port !== port || session.cleanupComplete) return;
-      writeLog('\r\n[SERIAL DISCONNECTED]\r\n', groupId);
-      cleanupSerialConnection('Serial port disconnected', port, groupId);
-    });
-    });
-  } catch (error) {
-    serialPortClaims.releasePort(groupId, path, claim.token);
-    if (session.port?.isOpen && normalizePortKey(session.portPath) === claim.portKey) {
-      session.claimToken = serialPortClaims.claim(groupId, session.portPath, { retainExisting: true }).token;
-    }
-    if (session.claimToken === claim.token && !session.port?.isOpen) {
-      await cleanupSerialConnection(null, session.port, groupId);
-    }
-    throw error;
-  } finally {
-    session.connectInProgress = false;
-  }
-});
+ipcMain.handle('connect-serial', (event, options = {}) => serialService.connect(options));
 
 function assertSerialControlSender(event) {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Main window access required');
@@ -3514,21 +3364,7 @@ ipcMain.handle('serial-control-resume', (event, payload = {}) => {
 
 ipcMain.handle('serial-write', (event, request) => writeSerialPayload(request));
 
-ipcMain.on('disconnect-serial', (event, payload = {}) => {
-  const groupId = normalizeSerialGroupId(payload?.groupId);
-  const session = getSerialSession(groupId);
-  if (!session) {
-    serialPortClaims.releaseGroup(groupId);
-    return;
-  }
-  if (session.connectInProgress) session.cancelConnect = true;
-  session.sessionId++;
-  if (session.port && session.port.isOpen) {
-    session.port.close();
-  } else if (!session.connectInProgress) {
-    cleanupSerialConnection(null, null, groupId);
-  }
-});
+ipcMain.on('disconnect-serial', (event, payload = {}) => serialService.disconnect(payload?.groupId));
 
     ipcMain.on('renderer-log', (event, msg) => {
         log.info('[RENDERER]', msg);
