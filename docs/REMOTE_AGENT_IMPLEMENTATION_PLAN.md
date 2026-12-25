@@ -5,12 +5,12 @@
 ### 当前进度
 
 - 已实现：SerialHistory、有界raw/text、鉴权回环API、本地启停/分组授权/凭据加密撤销、多目标CLI及身份核对，SerialControl统一发送与OperationService恢复。
-- 本次S2增量：SerialSessionService收到有效非空RX时一次记录receivedAt，写入SerialHistory，将同一冻结来源回执传入decoder，再通知本地原始日志/显示适配；main显示队列仅消费时间和字节，不再采集历史或触发解码。连接、占用、控制及自动run轮换沿用已有实现。
-- 自动化：全量946项通过，0失败/取消/跳过。新增8项RX分发测试，相关115项通过；覆盖无显示采集、同一回执/时间、空/旧连接/跨组RX、慢解码及队列回退、显示清空/窗口缺失/游标续读、OperationService同步应答。原时间回放测试经真实核心驱动，既有MCP/包测试通过。本机Windows/Node20.16.0，Node>=22.12与实际Agent客户端尚未在本机验收。
+- 本次S2增量：DecoderSource统一跟踪正在停止的解码进程；故障回退后保留退出等待，finish及同组重连不会越过旧进程收尾。优雅close失败后强制停止；停止失败明确拒绝finish/切换，由核心原错误通道报告，不误报completed。物理断开仍立即结束原始历史和租约，其他组独立运行。
+- 自动化：全量960项通过，0失败/取消/跳过。新增14项停止生命周期测试，相关63项通过；覆盖回退/预加载失败/close失败、并发dispose、停止拒绝、切换中已就绪候选的退出等待、同组重连及其他组/旧历史隔离，含真实本地Python JSONL进程close事件。既有RX分发、来源、run轮换、时间/HEX/过滤/日志、MCP及包测试继续通过。本机Windows/Node20.16.0，Node>=22.12与实际Agent客户端尚未在本机验收。
 - 用户实机证据：Linux服务器A经反向SSH认证/核身份并读取B的COM8（921600）实际日志，随后持续观测验证通过。未提供Node版本、时长/吞吐测量；控制/写入及隧道故障未实测。
 - 阶段差异：共享令牌非多主体ACL；S2核心RX分发已独立于显示批处理，GUI/日志适配仍在main。稳定投影事件/网络logs、原生免运行时CLI与整体验收仍待办。不把基础MCP和用户只读观测等同M2/M3整体验收。
 - 下一步：实际Agent客户端stdio互通、受控写入/接管与SSH故障验收；继续S2边界和平台/桌面安装包验证。
-- CLI分发：已交付含MCP的tar.gz、启动器/模板/快速开始/来源及SHA256；纯Node>=22.12，无npm install和Electron，未捆绑Node。本轮仅改B侧RX分发，无需更新A侧CLI包。
+- CLI分发：已交付含MCP的tar.gz、启动器/模板/快速开始/来源及SHA256；纯Node>=22.12，无npm install和Electron，未捆绑Node。本轮仅改B侧解码收尾，无需更新A侧CLI包。
 
 ## 1. 目标、范围和文档职责
 
@@ -144,7 +144,7 @@ st --target lab-a mcp serve --stdio
 - [x] 在解码、显示和丢弃策略之前统一记录seq、绝对偏移、receivedAt，并将来源回执传入解码，保留跨包首字节时间和sourceSeqRange。
 - [x] 内部精确计数与对外十进制字符串映射；插件run内number偏移独立。默认在Number.MAX_SAFE_INTEGER-maxFeedBytes预算后、继续feed前同配置换run，旧run先finish完整提交，新run从0开始；失败明确回退，不发送不精确offset。
 - [x] 核心先记录原始历史和来源回执，再分发给现有DecoderSource及本地raw显示/图表适配；OperationService等待器观察同一历史。显示清空/延迟/窗口缺失不删除历史或触发重解码。
-- [ ] 将RX ended、解码drain、projection completed与旧连接历史生命周期分开。已验证物理close立即撤销租约/结束原始历史，同组重连等待旧decoderDrain；稳定投影完成/保留状态仍待S7B。
+- [ ] 将RX ended、解码drain、projection completed与旧连接历史生命周期分开。物理close立即撤销租约/结束原始历史，同组重连等待旧decoderDrain；现已补故障回退/预加载/close路径的进程退出等待，停止失败拒绝收尾并报告。稳定投影完成/保留状态仍待S7B。
 - [ ] 保留现有 GUI 解码、日志保存、HEX、过滤、自动触发的行为；界面清屏不删除源历史。
 
 验收门槛：相关回归通过；多组不串流；解码失败不使原始历史断流；插件及 GUI 慢处理不阻塞真实 RX。

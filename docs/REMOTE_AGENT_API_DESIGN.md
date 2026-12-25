@@ -560,6 +560,8 @@ cli/                                 命令解析、JSON/NDJSON展示
 
 SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWindow或IPC；端口工厂由main注入。它复用SerialPortClaimTable和SerialControl，物理close先结束历史/租约，旧decoder异步drain后才完成日志及GUI通知，同组重连等待该收尾并再次检查取消。有效非空RX在核心一次取时间、history.push分配来源、decoder.push携同一回执，然后通知本地适配；等待器观察同一历史。main只维护显示批处理、吞吐历史和日志文件，清空显示桶不删原始历史、不重启或重放解码。核心回调仍为同步，不新增任意慢消费者的无界队列。发布CLI时只打包客户端模块，不引入serialport/node-pty重编译需求。
 
+解码故障回退后也保留旧进程退出等待；finish和同组重连不能越过该收尾。优雅close失败后强制停止，若停止仍失败则明确拒绝finish/切换，由核心原错误通道报告并阻止同组重连，不误报completed；原始历史及其他组不等待该组解码器。该状态属于B本地生命周期，未新增远程管理或日志投影接口。
+
 当前SerialHistory在解码前编号，并向本地DecoderSource传入冻结的session/seq/偏移/时间回执。raw/records带sourceSessionId/sourceSeqRange；宿主绝对范围和eventSeq使用BigInt并序列化为十进制字符串。插件run用安全number，在输入预算耗尽后继续feed前同配置自动轮换；旧finish完整结算，新run从0映射到连续绝对边界，保持原始session/cursor、projectionId与eventSeq。插件帧状态不迁移；失败按既有边界回退原字节。DecoderSource.retained只保留解码未提交输入，不能作API历史；内部事件（含run-boundary）仍不是稳定网络schema，投影历史和网络脱敏待实现。GUI drain/ack不代表远程读取或持久化确认。
 
 ## 13. 实施顺序与验收

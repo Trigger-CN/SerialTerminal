@@ -131,6 +131,8 @@ codec 切换/资源变化导致固定投影结束时，日志等待器返回明�
 
 当前核心为 `SerialSessionService`：持有分组会话、端口占用表及原 `SerialControl`，通过注入端口工厂、history、decoder和本地回调接入应用；不导入Electron、不访问mainWindow/IPC。物理close先禁止旧输入、撤销控制并结束原始历史，再异步finish旧解码及收尾日志；同组新连接必须等待decoderDrain，等待期间的取消在启动新decoder/端口前生效。新连接先清空旧remoteSessionId，仅在history.open成功时设置新身份，容量失败不能沿用旧物理会话。
 
+DecoderSource将故障回退、预加载失败及优雅close的停止承诺统一跟踪；同一worker只发起一次宿主停止流程。原始字节回退不等待进程退出，断开finish和本地切换则等待退出结算，之后才报告completed或激活下一run。close失败保留诊断并尝试强制dispose；若停止本身失败，finish/切换明确拒绝，不发送completed。核心沿既有错误通道报告并保留失败的decoderDrain，同组重连不能绕过，其他组及保留原始历史不受其等待影响。dispose作为退出/取消清理仍为尽力执行：等待所有停止结算，但不把返回视为投影成功完成。
+
 核心在连接代次校验后处理每个非空RX：一次取接收时间，先history.push，随后decoder.push携带该次冻结回执，最后调用onData(session, bytes, connectionSessionId, receivedAt, sourceRecord)供本地原始日志/显示使用。history和decoder沿用各自复制及预算；无可用历史身份时仍本地解码/显示，不伪造session或seq。OperationService等待器订阅同一原始历史。GUI吞吐历史、日志文件和输出桶仍由main维护，显示queue/flush只消费已给定时间；清空/丢弃显示桶、延迟flush或窗口缺失均不删除历史、不推进远程游标、不重复解码。解码处理不在RX回调中await；本地回调仍同步调用，不承诺任意慢回调不会阻塞事件循环。
 
 ## 6. ELF 与远程权限
@@ -155,4 +157,4 @@ API read 权限也不应自动扩大为任意解码输出权限：本地适配�
 
 验收补充：GUI/API 对同一投影字段一致；字符与 Pigweed 帧跨包；一帧多记录且分页不重不漏；seq/绝对偏移字符串与run数值映射；codec 切换时 raw cursor 有效而 logs 不跨投影；解码迟到不匹配写前数据；旧连接drain可读而lease已失效；slow reader不阻塞RX；raw与投影分别淘汰；字段脱敏、资源/启动路径不泄漏；无权通过只读请求启动脚本；API禁用不停止本地解码；单条事件膨胀和响应字节/记录双预算。
 
-最近增量验证：新增8项核心RX分发测试，全量946项通过；覆盖无显示采集、回执/时间同源、空/迟到/跨组RX、无历史身份、真实DecoderSource配模拟慢worker及队列回退、显示清空/缺失窗口与游标续读，含实际OperationService配模拟端口的同步exchange应答。既有11项核心生命周期、来源映射、9项run轮换及时间/HEX/过滤/日志测试继续通过。未新增硬件/安装包/实际Agent客户端验收，网络logs投影和完整S2/S7B验收仍未完成。
+最近增量验证：新增14项解码停止生命周期测试，全量960项通过、相关63项通过，均无失败/取消/跳过；覆盖回退后finish/dispose等待、close失败强制停止、预加载失败并发断开、切换中已就绪候选的退出等待、停止拒绝、同组重连/其他组/旧历史隔离及真实Python JSONL子进程close。既有RX分发、来源映射、run轮换及时间/HEX/过滤/日志测试继续通过。未新增硬件/安装包/实际Agent客户端验收，网络logs投影和完整S2/S7B验收仍未完成。

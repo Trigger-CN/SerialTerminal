@@ -50,6 +50,8 @@ class SerialSessionService {
       await this.decoder.finish(session.groupId, connectionSessionId);
       await this.onDrained(session, message || 'Serial port disconnected');
     })();
+    // Port events do not await cleanup; retain the rejection to fence reconnects and report it locally.
+    session.decoderDrain.catch(error => this.onError(session, error, connectionSessionId));
     return session.decoderDrain;
   }
   disconnect(groupId) {

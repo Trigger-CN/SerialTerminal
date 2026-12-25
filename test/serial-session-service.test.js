@@ -155,3 +155,22 @@ test('disconnect during asynchronous log preparation releases the reserved targe
   await assert.rejects(pending, /cancelled/);
   assert.equal(f.ports.length, 0); assert.equal(f.starts.length, 0); assert.equal(f.service.claims.size(), 0);
 });
+
+test('decoder drain failure is reported once and fences same-group reconnect', async t => {
+  const f = fixture(t); await f.connect(); await f.connect('b', 'COM2');
+  const session = f.service.get('a'), oldId = session.remoteSessionId, generation = session.connectionSessionId;
+  f.service.decoder.finish = async groupId => { if (groupId === 'a') throw new Error('decoder stop failed'); };
+  f.ports[0].close(); await tick();
+  await assert.rejects(session.decoderDrain, /decoder stop failed/);
+  assert.equal(f.history.get(oldId).connected, false); assert.equal(session.port, null);
+  assert.equal(f.events.filter(event => event[0] === 'error').length, 1);
+  assert.deepEqual(f.events.find(event => event[0] === 'error'), ['error', 'a', 'decoder stop failed']);
+  assert.equal(f.events.some(event => event[0] === 'drained' && event[1] === 'a'), false);
+  assert.equal(session.connectionSessionId, generation);
+  await assert.rejects(f.connect('a', 'COM3'), /decoder stop failed/);
+  assert.equal(f.ports.length, 2); assert.equal(f.service.claims.ownerOf('COM3'), null);
+  f.ports[1].emit('data', Buffer.from('B'));
+  assert.equal(f.history.get(f.service.get('b').remoteSessionId).end, 1n);
+  // The rejected drain remains on the live session; replace it only in fixture teardown.
+  session.decoderDrain = Promise.resolve();
+});

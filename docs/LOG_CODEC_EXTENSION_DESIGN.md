@@ -198,6 +198,8 @@ flowchart TD
 
 finish 携带 reason=eof/switch/disconnect/offset-limit；offset-limit表示同配置run的偏移预算轮换。适配器对结束原因应按说明性字符串处理，均须结算所有已输入数据，包括把无法解码的尾部转raw，成功结果的committed必须等于输入末尾。finish后不再feed。随后close释放资源并等待closed/退出；超时由宿主终止其拥有的进程。close本身不负责悄悄输出尚未提交字节。
 
+宿主现统一跟踪已脱离活动worker的停止承诺，涵盖fallback、预加载失败及优雅close。raw回退可立即输出，finish/切换须等待这些停止结算，同组重连因此不会在旧进程退出前启动新连接。close拒绝时报告诊断并强制dispose；停止本身拒绝时finish/切换明确失败，不悬挂调用、不报告completed。主动dispose用于退出/取消，仍尽力清理并等待全部停止结算，不作为解码成功凭据。停止去重按worker对象保存，已结算流程不占待停止集合。
+
 init/feed/finish 的 error 为致命错误，包含稳定 code 与可读 message。单帧异常应通过 result 内的 raw/records 和 diagnostic 表示，不让一次坏帧结束整条串口连接。
 
 ## 5. 故障、限额与背压

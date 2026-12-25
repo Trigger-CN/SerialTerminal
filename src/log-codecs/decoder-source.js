@@ -19,6 +19,8 @@ class DecoderSource {
     this.projectionId = randomUUID();
     this.worker = null;
     this.preloading = new Set();
+    this.stopping = new Set();
+    this.workerStops = new WeakMap();
     this.codecId = 'plain';
     this.state = 'ready';
     this.closed = false;
@@ -55,36 +57,39 @@ class DecoderSource {
           try { await this.feedEntry(task.entry); }
           catch (error) { if (!this.disposed) this.fallback(error); }
         } else if (task.type === 'switch') {
-          if (this.closed || task.next?.closed) {
-            await task.next?.dispose();
-            const code = this.closed ? 'SOURCE_CLOSED' : 'DECODER_CLOSED';
-            const message = this.closed ? 'Serial source has ended' : 'Target decoder exited before activation';
-            task.reject(codecError(code, message));
-            continue;
+          try {
+            if (this.closed || task.next?.closed) {
+              const code = this.closed ? 'SOURCE_CLOSED' : 'DECODER_CLOSED';
+              const message = this.closed ? 'Serial source has ended' : 'Target decoder exited before activation';
+              throw codecError(code, message);
+            }
+            this.switchBoundary = task.boundary;
+            try { await this.finishWorker('switch'); }
+            finally { this.switchBoundary = null; }
+            if (this.disposed || this.closed || task.next?.closed) {
+              const code = this.closed ? 'SOURCE_CLOSED' : 'DECODER_CLOSED';
+              const message = this.closed ? 'Serial source has ended' : 'Target decoder exited during activation';
+              if (!this.disposed && !this.closed) this.fallback(codecError(code, message));
+              throw codecError(code, message);
+            }
+            this.emit([{ kind: 'boundary', receivedAt: Date.now(), sourceRange: { start: String(this.committed), end: String(this.committed) } }]);
+            this.worker = task.next;
+            this.preloading.delete(task.next);
+            this.codecId = task.prepared.config.codecId;
+            this.prepared = task.prepared;
+            this.runBytes = 0;
+            this.base = this.committed;
+            this.projectionId = randomUUID();
+            this.eventSeq = 0n;
+            if (this.worker) this.worker.on('failed', error => { if (this.worker === task.next) this.fallback(error); });
+            this.state = 'ready';
+            this.report({ ready: task.next?.ready || null });
+            task.resolve();
+          } catch (error) {
+            try { await this.stopWorker(task.next); }
+            catch (stopError) { error = stopError; }
+            task.reject(error);
           }
-          this.switchBoundary = task.boundary;
-          await this.finishWorker('switch');
-          this.switchBoundary = null;
-          if (this.disposed || this.closed || task.next?.closed) {
-            await task.next?.dispose();
-            const code = this.closed ? 'SOURCE_CLOSED' : 'DECODER_CLOSED';
-            const message = this.closed ? 'Serial source has ended' : 'Target decoder exited during activation';
-            task.reject(codecError(code, message));
-            if (!this.disposed && !this.closed) this.fallback(codecError('DECODER_CLOSED', 'Target decoder exited; showing original bytes'));
-            continue;
-          }
-          this.emit([{ kind: 'boundary', receivedAt: Date.now(), sourceRange: { start: String(this.committed), end: String(this.committed) } }]);
-          this.worker = task.next;
-          this.codecId = task.prepared.config.codecId;
-          this.prepared = task.prepared;
-          this.runBytes = 0;
-          this.base = this.committed;
-          this.projectionId = randomUUID();
-          this.eventSeq = 0n;
-          if (this.worker) this.worker.on('failed', error => { if (this.worker === task.next) this.fallback(error); });
-          this.state = 'ready';
-          this.report({ ready: task.next?.ready || null });
-          task.resolve();
         } else if (task.type === 'idle') {
           const worker = this.worker;
           if (worker) {
@@ -92,14 +97,16 @@ class DecoderSource {
             catch (error) { if (this.worker === worker) this.fallback(error); }
           }
         } else if (task.type === 'finish') {
-          await this.finishWorker(task.reason);
-          if (!this.disposed) {
-            this.commitRaw(this.received);
-            this.emit([{ kind: 'boundary', receivedAt: Date.now() }]);
-            this.state = 'completed';
-            this.report();
-          }
-          task.resolve();
+          try {
+            await this.finishWorker(task.reason);
+            if (!this.disposed) {
+              this.commitRaw(this.received);
+              this.emit([{ kind: 'boundary', receivedAt: Date.now() }]);
+              this.state = 'completed';
+              this.report();
+            }
+            task.resolve();
+          } catch (error) { task.reject(error); }
         } else if (task.type === 'barrier') task.resolve();
       }
     } finally {
@@ -145,41 +152,69 @@ class DecoderSource {
       this.state = 'ready'; this.report({ ready: next.ready || null });
     } finally {
       this.preloading.delete(next);
-      if (this.worker !== next) await next.dispose();
+      if (this.worker !== next) await this.stopWorker(next);
     }
   }
   async select(prepared) {
     if (this.closed) throw codecError('SOURCE_CLOSED', 'Serial source has ended');
     let next = null;
-    if (prepared.manifest) {
-      if (this.kind === 'serial' && !prepared.manifest.capabilities.live) throw codecError('UNSUPPORTED_SOURCE', 'Decoder does not support live serial input');
-      if (this.kind === 'file' && !prepared.manifest.capabilities.file) throw codecError('UNSUPPORTED_SOURCE', 'Decoder does not support file input');
-      next = this.createDecoder(prepared);
-      this.preloading.add(next);
-      try { await next.start(this.kind); } catch (error) { await next.dispose(); throw error; }
-      finally { this.preloading.delete(next); }
-    }
-    if (this.closed) {
-      await next?.dispose();
-      throw codecError('SOURCE_CLOSED', 'Serial source has ended');
-    }
-    clearInterval(this.idleTimer);
-    this.idleTimer = null;
-    await new Promise((resolve, reject) => { this.queue.push({ type: 'switch', boundary: this.received, next, prepared, resolve, reject }); this.schedule(); });
-    if (next && this.kind === 'serial' && !this.closed) {
-      const interval = prepared.manifest.idleIntervalMs;
-      if (Number.isInteger(interval) && interval >= 100 && interval <= 10000) this.idleTimer = setInterval(() => {
-        if (!this.closed && !this.busy && !this.queue.length) { this.queue.push({ type: 'idle' }); this.schedule(); }
-      }, interval);
-    }
+    try {
+      if (prepared.manifest) {
+        if (this.kind === 'serial' && !prepared.manifest.capabilities.live) throw codecError('UNSUPPORTED_SOURCE', 'Decoder does not support live serial input');
+        if (this.kind === 'file' && !prepared.manifest.capabilities.file) throw codecError('UNSUPPORTED_SOURCE', 'Decoder does not support file input');
+        next = this.createDecoder(prepared);
+        this.preloading.add(next);
+        await next.start(this.kind);
+      }
+      if (this.closed) throw codecError('SOURCE_CLOSED', 'Serial source has ended');
+      clearInterval(this.idleTimer);
+      this.idleTimer = null;
+      await new Promise((resolve, reject) => { this.queue.push({ type: 'switch', boundary: this.received, next, prepared, resolve, reject }); this.schedule(); });
+      if (next && this.kind === 'serial' && !this.closed) {
+        const interval = prepared.manifest.idleIntervalMs;
+        if (Number.isInteger(interval) && interval >= 100 && interval <= 10000) this.idleTimer = setInterval(() => {
+          if (!this.closed && !this.busy && !this.queue.length) { this.queue.push({ type: 'idle' }); this.schedule(); }
+        }, interval);
+      }
+    } catch (error) {
+      await this.stopWorker(next);
+      throw error;
+    } finally { this.preloading.delete(next); }
+  }
+  stopWorker(worker, graceful = false) {
+    if (!worker) return Promise.resolve();
+    const existing = this.workerStops.get(worker);
+    if (existing) return existing;
+    const stopping = Promise.resolve().then(async () => {
+      if (graceful) {
+        try { await worker.close(); return; }
+        catch (error) { if (!this.disposed) this.fallback(error); }
+      }
+      await worker.dispose();
+    });
+    this.workerStops.set(worker, stopping);
+    this.stopping.add(stopping);
+    stopping.then(() => this.stopping.delete(stopping), error => {
+      this.stopError ||= error;
+      this.stopping.delete(stopping);
+    });
+    return stopping;
+  }
+  async waitForStops() {
+    // Fallback detaches the worker immediately, but disconnect must still await its process exit.
+    while (this.stopping.size) await Promise.allSettled([...this.stopping]);
+    if (this.stopError) throw this.stopError;
   }
   async finishWorker(reason) {
     const worker = this.worker;
-    if (!worker) return;
-    try { const result = await worker.finish(reason); if (this.worker === worker && !this.disposed) this.accept(result); }
-    catch (error) { if (this.worker === worker) this.fallback(error); }
-    this.worker = null;
-    await worker.close();
+    if (worker) {
+      try { const result = await worker.finish(reason); if (this.worker === worker && !this.disposed) this.accept(result); }
+      catch (error) { if (this.worker === worker) this.fallback(error); }
+      this.worker = null;
+      // Report a stop failure only after all other retiring workers have settled.
+      await this.stopWorker(worker, true).catch(() => {});
+    }
+    await this.waitForStops();
   }
   sourceEvidence(start, end) {
     const entries = this.retained.filter(entry => entry.end > start && entry.start < end);
@@ -232,7 +267,7 @@ class DecoderSource {
   report(extra = {}) { this.onState({ codecId: this.codecId, state: this.state, projectionId: this.projectionId, ...extra }); }
   fallback(error) {
     if (this.disposed) return;
-    this.worker?.dispose();
+    this.stopWorker(this.worker);
     this.worker = null;
     clearInterval(this.idleTimer);
     this.idleTimer = null;
@@ -256,12 +291,13 @@ class DecoderSource {
     clearInterval(this.idleTimer);
     const preloading = Array.from(this.preloading);
     this.finishPromise = (async () => {
-      await Promise.allSettled(preloading.map(worker => Promise.resolve().then(() => worker.dispose())));
-      if (this.disposed) return;
-      await new Promise(resolve => {
-        this.queue.push({ type: 'finish', reason, resolve });
+      await Promise.allSettled(preloading.map(worker => this.stopWorker(worker)));
+      if (this.disposed) return this.disposePromise;
+      await new Promise((resolve, reject) => {
+        this.queue.push({ type: 'finish', reason, resolve, reject });
         this.schedule();
       });
+      await this.waitForStops();
     })();
     return this.finishPromise;
   }
@@ -270,18 +306,18 @@ class DecoderSource {
     this.closed = true;
     this.disposed = true;
     clearInterval(this.idleTimer);
-    const stopping = [];
-    if (this.worker) stopping.push(this.worker.dispose());
+    this.stopWorker(this.worker);
     this.worker = null;
-    for (const worker of this.preloading) stopping.push(worker.dispose());
+    for (const worker of this.preloading) this.stopWorker(worker);
     this.preloading.clear();
     for (const task of this.queue) {
-      if (task.type === 'switch') { stopping.push(task.next?.dispose()); task.reject(codecError('SOURCE_CLOSED', 'Decoder source closed')); }
+      if (task.type === 'switch') { this.stopWorker(task.next); task.reject(codecError('SOURCE_CLOSED', 'Decoder source closed')); }
       else task.resolve?.();
     }
     this.queue = [];
     this.retained = [];
-    this.disposePromise = Promise.allSettled(stopping);
+    // Exit/cancel callers use best-effort disposal; finish remains the completion/error boundary.
+    this.disposePromise = this.waitForStops().catch(() => {});
     return this.disposePromise;
   }
 }
