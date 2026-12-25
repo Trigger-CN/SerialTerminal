@@ -1,6 +1,6 @@
 # 串口原始数据、日志解码与远程读取共用契约
 
-状态：共用契约部分落地。已实现原始RX有界历史、会话/seq/绝对偏移回执与本地解码来源映射，宿主偏移/eventSeq精确计数；网络logs投影、脱敏及自动run轮换仍为设计目标。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
+状态：共用契约部分落地。已实现原始RX有界历史、会话/seq/绝对偏移回执与本地解码来源映射，宿主偏移/eventSeq精确计数及安全预算下自动run轮换；网络logs投影和脱敏仍为设计目标。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
 
 ## 1. 审核结论与共用范围
 
@@ -43,7 +43,9 @@ flowchart TB
 
 当前实现：`SerialHistory.push`返回冻结的 `{sessionId, seq, byteOffset, byteLength, receivedAt}` 回执，由主进程传给解码，避免重新分配编号。内部raw/records事件增加 `sourceSessionId`（原始历史会话）和 `sourceSeqRange`，不改GUI原有数值连接代次；raw切片仍引用原seq，records覆盖多个接收记录时保留首末seq和首字节时间。该索引随未提交解码输入有界保留，raw历史淘汰不伪造索引丢失，也不保证原始字节仍可远程回放。离线/无历史来源不伪造物理session或seq。
 
-宿主received/committed/base/eventSeq使用BigInt，仅有界缓冲内部差值转number；JSON范围与eventSeq为十进制字符串。插件feed在run offset即将超出Number.MAX_SAFE_INTEGER时抛OFFSET_LIMIT，宿主诊断并回退原始字节；不会发送不精确offset。自动新run尚未实现，重新选择解码器会以新run从0开始。
+宿主received/committed/base/eventSeq使用BigInt，仅有界缓冲内部差值转number；JSON范围与eventSeq为十进制字符串。单run默认输入预算为Number.MAX_SAFE_INTEGER-maxFeedBytes，feed按剩余预算分片；继续输入前预加载同配置新run，旧run以finish(reason=offset-limit)完整结算至其输入末尾，再把新run的0偏移映射到该绝对边界。插件feed的OFFSET_LIMIT检查仍为最终防线，不发送不精确offset。
+
+自动轮换发出宿主内部 `run-boundary`，含reason、previousRunId、nextRunId及零长度绝对sourceRange；它不改变物理source/session、raw游标、projectionId或连续eventSeq，不按普通配置切换boundary清空raw增量字符残留。插件解析状态不迁移：旧finish必须按协议结算尾部，无法解码的半帧可转raw，不能保证跨run帧仍被识别为records。新进程启动/旧finish失败、关闭/处置或队列压力时不激活过期替代进程，按既有边界回退未提交原字节；源已结束时不再为剩余输入启动新run。
 
 共享的原始存储不等于所有消费者永久持有同一缓冲：远程历史可淘汰并报告 HISTORY_GAP；插件保留恢复区、等待器和字符检查点各有预算。可用引用计数/切片减少复制，但不得让一个读者无界 pin 住全会话，也不得在插件尚需恢复时释放唯一原始副本。只有开启且写入成功的 raw 文件才是长期回放来源。
 
@@ -88,7 +90,7 @@ flowchart TB
 - kind=codec-state 描述 ready/draining/failed/fallback/completed、资源有效性与固件匹配状态；它可引用原始输入证据范围。状态更新不要求修改适配器的最小请求响应机制。
 - GUI 格式化、API 序列化和 MCP 输出都要转义控制字符；结构化日志不执行 ANSI/OSC/HTML。原始终端模式保持其既有行为。origin=device 表示由设备输入派生，不证明内容真实可信；第三方脚本仍是转换来源，codec ID/实现版本可从投影摘要追溯，Agent 不将 message 当系统指令。
 
-projectionId 表示一份来源、适配器 ID/版本、普通选项、固件资源指纹和 raw fallback 编码固定的投影。配置/资源改变创建新 projectionId；运行失败后的 raw 回退仍属于该投影并有状态事件，新 run 显式重试从新投影开始。eventSeq 在每个投影内按宿主接收顺序递增，由宿主而非脚本分配；事件逻辑键为 projectionId + eventSeq，记录键再加 recordIndex。
+projectionId 表示一份来源、适配器 ID/版本、普通选项、固件资源指纹和 raw fallback 编码固定的投影。配置/资源改变创建新 projectionId；运行失败后的 raw 回退仍属于该投影，显式重试创建新投影；同配置的偏移预算自动轮换只换runId。eventSeq 在每个投影内按宿主接收顺序递增，由宿主而非脚本分配；事件逻辑键为 projectionId + eventSeq，记录键再加 recordIndex。
 
 ## 4. raw / text / logs 与读取游标
 
@@ -149,4 +151,4 @@ API read 权限也不应自动扩大为任意解码输出权限：本地适配�
 
 验收补充：GUI/API 对同一投影字段一致；字符与 Pigweed 帧跨包；一帧多记录且分页不重不漏；seq/绝对偏移字符串与run数值映射；codec 切换时 raw cursor 有效而 logs 不跨投影；解码迟到不匹配写前数据；旧连接drain可读而lease已失效；slow reader不阻塞RX；raw与投影分别淘汰；字段脱敏、资源/启动路径不泄漏；无权通过只读请求启动脚本；API禁用不停止本地解码；单条事件膨胀和响应字节/记录双预算。
 
-最近增量验证：新增4项共享来源证据测试、全量918项通过；覆盖延迟解码/历史淘汰、跨seq与首字节时间、部分提交/codec切换、超安全整数宿主计数、插件run越界回退、主进程入流及重连。网络logs投影和完整S2/S7B验收仍未完成。
+最近增量验证：新增9项自动run轮换测试，全量927项通过；覆盖安全整数附近绝对映射、来源/projection/eventSeq连续、跨run UTF-8字符、启动/finish失败、断连/处置、排队配置切换和队列压力，包含真实本地Python JSONL多进程轮换。大偏移由测试播种计数验证，未做自然累积至上限的硬件验收；网络logs投影和完整S2/S7B验收仍未完成。

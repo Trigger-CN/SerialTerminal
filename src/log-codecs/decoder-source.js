@@ -4,8 +4,11 @@ const { randomUUID } = require('node:crypto');
 const { ExternalDecoder, LIMITS, codecError } = require('./external-decoder');
 
 class DecoderSource {
-  constructor({ onEvents, onState = () => {}, createDecoder = prepared => new ExternalDecoder(prepared), kind = 'serial' }) {
-    Object.assign(this, { onEvents, onState, createDecoder, kind });
+  constructor({ onEvents, onState = () => {}, createDecoder = prepared => new ExternalDecoder(prepared), kind = 'serial', runByteLimit = Number.MAX_SAFE_INTEGER - LIMITS.maxFeedBytes }) {
+    if (!Number.isSafeInteger(runByteLimit) || runByteLimit < 1 || runByteLimit > Number.MAX_SAFE_INTEGER - LIMITS.maxFeedBytes) throw new RangeError('Invalid decoder run byte limit');
+    Object.assign(this, { onEvents, onState, createDecoder, kind, runByteLimit });
+    this.runBytes = 0;
+    this.prepared = null;
     this.queue = [];
     this.queueBytes = 0;
     this.retained = [];
@@ -49,17 +52,8 @@ class DecoderSource {
         if (task.type === 'data') {
           this.queueBytes -= task.entry.bytes.length;
           if (task.entry.end <= this.committed) continue;
-          if (!this.worker) this.commitRaw(task.entry.end);
-          else {
-            const worker = this.worker;
-            try {
-              for (let offset = 0; offset < task.entry.bytes.length; offset += LIMITS.maxFeedBytes) {
-                const result = await worker.feed(task.entry.bytes.subarray(offset, offset + LIMITS.maxFeedBytes));
-                if (this.worker !== worker || this.disposed) break;
-                this.accept(result);
-              }
-            } catch (error) { if (this.worker === worker) this.fallback(error); }
-          }
+          try { await this.feedEntry(task.entry); }
+          catch (error) { if (!this.disposed) this.fallback(error); }
         } else if (task.type === 'switch') {
           if (this.closed || task.next?.closed) {
             await task.next?.dispose();
@@ -82,6 +76,8 @@ class DecoderSource {
           this.emit([{ kind: 'boundary', receivedAt: Date.now(), sourceRange: { start: String(this.committed), end: String(this.committed) } }]);
           this.worker = task.next;
           this.codecId = task.prepared.config.codecId;
+          this.prepared = task.prepared;
+          this.runBytes = 0;
           this.base = this.committed;
           this.projectionId = randomUUID();
           this.eventSeq = 0n;
@@ -109,6 +105,47 @@ class DecoderSource {
     } finally {
       this.busy = false;
       if (this.queue.length) this.schedule();
+    }
+  }
+  async feedEntry(entry) {
+    let offset = 0;
+    while (offset < entry.bytes.length && !this.disposed) {
+      if (!this.worker) { this.commitRaw(entry.end); return; }
+      if (this.runBytes === this.runByteLimit) {
+        await this.rotateRun();
+        continue;
+      }
+      const worker = this.worker;
+      const length = Math.min(LIMITS.maxFeedBytes, this.runByteLimit - this.runBytes, entry.bytes.length - offset);
+      this.runBytes += length;
+      const result = await worker.feed(entry.bytes.subarray(offset, offset + length));
+      if (this.worker !== worker || this.disposed) return;
+      this.accept(result);
+      offset += length;
+    }
+  }
+  async rotateRun() {
+    if (this.closed) throw codecError('OFFSET_LIMIT', 'Source ended at decoder run limit; showing remaining original bytes');
+    const previous = this.worker, boundary = this.base + BigInt(this.runBytes);
+    const next = this.createDecoder(this.prepared);
+    this.preloading.add(next);
+    try {
+      await next.start(this.kind);
+      if (this.disposed || this.closed || this.worker !== previous || next.closed) throw codecError('RUN_ROTATION_STOPPED', 'Decoder run rotation interrupted');
+      const savedBoundary = this.switchBoundary;
+      this.switchBoundary = boundary;
+      this.state = 'draining'; this.report();
+      try { await this.finishWorker('offset-limit'); }
+      finally { this.switchBoundary = savedBoundary; }
+      if (this.disposed || this.closed || next.closed || this.state === 'fallback' || this.committed !== boundary) throw codecError('RUN_ROTATION_STOPPED', 'Decoder run could not finish at its input boundary');
+      this.emit([{ kind: 'run-boundary', reason: 'offset-limit', previousRunId: previous.runId || null, nextRunId: next.runId || null,
+        receivedAt: Date.now(), sourceRange: { start: String(boundary), end: String(boundary) } }]);
+      this.worker = next; this.base = boundary; this.runBytes = 0;
+      next.on('failed', error => { if (this.worker === next) this.fallback(error); });
+      this.state = 'ready'; this.report({ ready: next.ready || null });
+    } finally {
+      this.preloading.delete(next);
+      if (this.worker !== next) await next.dispose();
     }
   }
   async select(prepared) {

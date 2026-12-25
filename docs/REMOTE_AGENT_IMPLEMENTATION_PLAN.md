@@ -5,12 +5,12 @@
 ### 当前进度
 
 - 已实现：SerialHistory、有界raw/text、鉴权回环API、本地启停/分组授权/凭据加密撤销、多目标CLI及身份核对，SerialControl统一发送与OperationService恢复。
-- 本次S2增量：原始RX历史回执传入本地解码，raw/records携带sourceSessionId/sourceSeqRange；绝对偏移和eventSeq使用BigInt，对外十进制字符串。插件run越界前明确OFFSET_LIMIT并回退原字节，自动换run仍待办。此前固定target的stdio MCP基础已实现。
-- 自动化：全量918项通过，0失败/取消/跳过。新增4项来源证据测试，覆盖延迟解码/历史淘汰、部分提交/切换、超安全整数及主进程入流/重连；既有MCP和包隔离测试通过。本机Windows/Node20.16.0，Node>=22.12与实际Agent客户端尚未在本机验收。
+- 本次S2增量：插件run在安全整数预算耗尽时自动轮换，沿用同一配置并从0开始局部偏移；会话绝对范围、来源seq、projectionId及eventSeq保持连续。轮换失败回退原字节。此前共享RX回执、BigInt计数与固定target的stdio MCP基础已实现。
+- 自动化：全量927项通过，0失败/取消/跳过。新增9项轮换测试，覆盖单次RX多次轮换、默认大数边界、跨run字符、失败/断连/处置/队列压力及真实本地Python JSONL进程；既有来源、MCP和包隔离测试通过。本机Windows/Node20.16.0，Node>=22.12与实际Agent客户端尚未在本机验收。
 - 用户实机证据：Linux服务器A经反向SSH认证/核身份并读取B的COM8（921600）实际日志，随后持续观测验证通过。未提供Node版本、时长/吞吐测量；控制/写入及隧道故障未实测。
-- 阶段差异：共享令牌非多主体ACL；S2完整连接提取及run自动轮换、网络logs、原生免运行时CLI仍待办。不把基础MCP和用户只读观测等同M2/M3整体验收。
+- 阶段差异：共享令牌非多主体ACL；S2完整连接提取、网络logs、原生免运行时CLI仍待办。不把基础MCP和用户只读观测等同M2/M3整体验收。
 - 下一步：实际Agent客户端stdio互通、受控写入/接管与SSH故障验收；继续S2边界和平台/桌面安装包验证。
-- CLI分发：显式清单生成tar.gz、启动器/模板/快速开始/来源及SHA256；纯Node>=22.12，无npm install和Electron，未捆绑Node。已有旧包不含本次MCP，需重新打包更新A侧。
+- CLI分发：已交付含MCP的tar.gz、启动器/模板/快速开始/来源及SHA256；纯Node>=22.12，无npm install和Electron，未捆绑Node。本轮仅改B侧解码轮换，无需更新A侧CLI包。
 
 ## 1. 目标、范围和文档职责
 
@@ -142,7 +142,7 @@ st --target lab-a mcp serve --stdio
 - [ ] 小步提取 main.js 的连接、清理、写入与事件分发，核心不依赖 mainWindow。
 - [ ] 继续复用 SerialPortClaimTable 和发送 codec；不新增第二个物理端口持有者。
 - [x] 在解码、显示和丢弃策略之前统一记录seq、绝对偏移、receivedAt，并将来源回执传入解码，保留跨包首字节时间和sourceSeqRange。
-- [ ] 内部精确计数与对外十进制字符串有明确映射；插件run内number偏移独立，超安全整数前明确换run，不静默丢精度。当前已用BigInt保存宿主计数，插件越界明确回退；自动新run尚未完成。
+- [x] 内部精确计数与对外十进制字符串映射；插件run内number偏移独立。默认在Number.MAX_SAFE_INTEGER-maxFeedBytes预算后、继续feed前同配置换run，旧run先finish完整提交，新run从0开始；失败明确回退，不发送不精确offset。
 - [ ] 将原始数据分发给现有 DecoderSource、raw 显示/图表及历史；以后等待器使用同一来源。
 - [ ] 将 RX ended、解码 drain、projection completed 与旧连接历史生命周期分开。
 - [ ] 保留现有 GUI 解码、日志保存、HEX、过滤、自动触发的行为；界面清屏不删除源历史。
@@ -268,4 +268,4 @@ M3 门槛：实际 Agent 可按文档完成完整流程；权限与失败路径�
 
 代码起点：SerialControl 统一发送，OperationService 维护有界操作与requestId索引，API/CLI支持write/wait-for/exchange/get/find/cancel；B必须另勾writeGroups才可发送。
 
-接续：本地stdio MCP基础代码已完成，实际Agent互通仍待验收。S2已补共享RX来源seq与BigInt绝对范围、插件OFFSET_LIMIT回退；完整连接核心提取与自动新run仍欠缺。S6需真实硬件写入/接管/隧道故障验收。用户已完成服务器反向SSH只读与持续观测，原生免运行时CLI及完整平台/安装包验收未完成。同实例内存去重不保证exactly-once或崩溃恢复，不等同M2/M3完成。
+接续：本地stdio MCP基础代码已完成，实际Agent互通仍待验收。S2已补共享RX来源seq、BigInt绝对范围及安全预算下自动run轮换；完整连接核心提取仍欠缺。轮换保留原始会话和投影，插件解析状态不迁移，旧run按finish协议结算尾部。S6需真实硬件写入/接管/隧道故障验收。用户已完成服务器反向SSH只读与持续观测，原生免运行时CLI及完整平台/安装包验收未完成。同实例内存去重不保证exactly-once或崩溃恢复，不等同M2/M3完成。

@@ -149,7 +149,9 @@ UTF-8、无 BOM、每行一个 JSON 对象，以 LF 结束（接收方可接受 
 
 ### 4.3 输入与原子提交
 
-每个 run 从偏移 0 开始，字节区间均为半开区间 `[start,end)`。JSON 整数限定在 JavaScript safe integer 范围内。宿主保存绝对来源偏移与 run 局部偏移的映射，跨切换连续追溯输入。
+每个 run 从偏移 0 开始，字节区间均为半开区间 `[start,end)`。JSON 整数限定在 JavaScript safe integer 范围内。宿主以BigInt保存绝对来源偏移，并映射run局部偏移；默认单run输入预算为Number.MAX_SAFE_INTEGER-maxFeedBytes，继续feed前按同配置自动轮换，绝不发送不精确offset。轮换先预加载新进程，旧run以finish(offset-limit)完整结算，再将新run的0映射到旧输入末尾。
+
+自动轮换的宿主内部run-boundary保留同一物理source/session、projectionId和连续eventSeq，不清空raw字符解码残留；适配器不会收到该宿主事件。插件帧状态不跨进程迁移，旧finish须将无法解码的半帧转raw等方式完整结算，不能保证跨run帧仍识别为日志。新进程启动或旧finish失败、源关闭/处置及队列压力沿用原字节回退与清理规则，不反复重启。显式改选配置仍使用普通切换boundary和新投影。
 
 ```json
 {"type":"feed","runId":"r-1","id":1,"offset":0,"data":"SGVsbG8K"}
@@ -194,7 +196,7 @@ flowchart TD
 
 允许 `feed` 在当前末尾发送空 data，并带 `reason:"idle"`。宿主按适配器声明且经宿主允许的 idleIntervalMs 调用；它与普通 feed 相同，必须返回 result。用于交互提示符或有超时策略的分帧器，不能由宿主擅自认为串口短暂无数据等于帧结束。离线文件默认不模拟墙钟空闲；依赖时序分帧的解码器要明确声明无时间信息的文件输入是否可用。
 
-finish 携带 reason=eof/switch/disconnect，处理完所有已输入数据，包括把无法解码的尾部转 raw，成功结果的 committed 必须等于输入末尾。finish 后不再 feed。随后 close 释放资源并等待 closed/退出；超时由宿主终止其拥有的进程。close 本身不负责悄悄输出尚未提交字节。
+finish 携带 reason=eof/switch/disconnect/offset-limit；offset-limit表示同配置run的偏移预算轮换。适配器对结束原因应按说明性字符串处理，均须结算所有已输入数据，包括把无法解码的尾部转raw，成功结果的committed必须等于输入末尾。finish后不再feed。随后close释放资源并等待closed/退出；超时由宿主终止其拥有的进程。close本身不负责悄悄输出尚未提交字节。
 
 init/feed/finish 的 error 为致命错误，包含稳定 code 与可读 message。单帧异常应通过 result 内的 raw/records 和 diagnostic 表示，不让一次坏帧结束整条串口连接。
 
