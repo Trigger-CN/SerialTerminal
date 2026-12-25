@@ -1,16 +1,16 @@
 # 远程 Agent 接入开发计划：SSH + API + CLI/MCP
 
-状态：API/CLI读写、租约、基础可恢复交互、Node便携分发及S7A本地stdio MCP基础实现已具备。用户报告真实反向SSH只读及持续观测通过；S2完整提取、MCP实际Agent互通、写入/故障实机验收、原生CLI仍待完成。实际命令见[使用说明](REMOTE_AGENT_USAGE.md)。
+状态：API/CLI读写、租约、基础可恢复交互、Node便携分发及S7A本地stdio MCP基础实现已具备。用户报告真实反向SSH只读及持续观测通过；S2连接/RX核心边界已提取，生命周期与GUI实机整体验收、MCP实际Agent互通、写入/故障实机验收、原生CLI仍待完成。实际命令见[使用说明](REMOTE_AGENT_USAGE.md)。
 
 ### 当前进度
 
 - 已实现：SerialHistory、有界raw/text、鉴权回环API、本地启停/分组授权/凭据加密撤销、多目标CLI及身份核对，SerialControl统一发送与OperationService恢复。
-- 本次S2增量：SerialSessionService接管分组连接、端口占用、异步打开取消、代次与旧事件过滤、历史身份及解码start/finish；持有既有SerialControl，核心无窗口/IPC依赖。main保留日志、吞吐历史和GUI输出适配。此前共享RX来源、BigInt计数及自动run轮换已实现。
-- 自动化：全量938项通过，0失败/取消/跳过。新增11项核心生命周期测试，覆盖无窗口读写、旧drain后重连、各异步阶段取消、迟到事件/打开、构造/open/close失败及历史容量；相关59项通过，既有来源、run轮换、MCP和包隔离测试通过。本机Windows/Node20.16.0，Node>=22.12与实际Agent客户端尚未在本机验收。
+- 本次S2增量：SerialSessionService收到有效非空RX时一次记录receivedAt，写入SerialHistory，将同一冻结来源回执传入decoder，再通知本地原始日志/显示适配；main显示队列仅消费时间和字节，不再采集历史或触发解码。连接、占用、控制及自动run轮换沿用已有实现。
+- 自动化：全量946项通过，0失败/取消/跳过。新增8项RX分发测试，相关115项通过；覆盖无显示采集、同一回执/时间、空/旧连接/跨组RX、慢解码及队列回退、显示清空/窗口缺失/游标续读、OperationService同步应答。原时间回放测试经真实核心驱动，既有MCP/包测试通过。本机Windows/Node20.16.0，Node>=22.12与实际Agent客户端尚未在本机验收。
 - 用户实机证据：Linux服务器A经反向SSH认证/核身份并读取B的COM8（921600）实际日志，随后持续观测验证通过。未提供Node版本、时长/吞吐测量；控制/写入及隧道故障未实测。
-- 阶段差异：共享令牌非多主体ACL；S2接收分发/显示批处理仍在main，稳定投影事件和网络logs、原生免运行时CLI仍待办。不把基础MCP和用户只读观测等同M2/M3整体验收。
+- 阶段差异：共享令牌非多主体ACL；S2核心RX分发已独立于显示批处理，GUI/日志适配仍在main。稳定投影事件/网络logs、原生免运行时CLI与整体验收仍待办。不把基础MCP和用户只读观测等同M2/M3整体验收。
 - 下一步：实际Agent客户端stdio互通、受控写入/接管与SSH故障验收；继续S2边界和平台/桌面安装包验证。
-- CLI分发：已交付含MCP的tar.gz、启动器/模板/快速开始/来源及SHA256；纯Node>=22.12，无npm install和Electron，未捆绑Node。本轮仅改B侧连接核心，无需更新A侧CLI包。
+- CLI分发：已交付含MCP的tar.gz、启动器/模板/快速开始/来源及SHA256；纯Node>=22.12，无npm install和Electron，未捆绑Node。本轮仅改B侧RX分发，无需更新A侧CLI包。
 
 ## 1. 目标、范围和文档职责
 
@@ -139,11 +139,11 @@ st --target lab-a mcp serve --stdio
 
 依赖：S1。交付：GUI IPC 使用的串口核心、统一接收记录与对外身份映射。
 
-- [ ] 小步提取main.js的连接、清理、写入与事件分发，核心不依赖mainWindow。连接/取消/清理已迁入SerialSessionService，写入沿用SerialControl；RX历史/decoder分发及GUI批处理仍在main回调，完整提取未结束。
+- [x] 小步提取连接、清理、写入仲裁与RX事件分发，核心不依赖mainWindow。SerialSessionService持有连接和原SerialControl，并统一历史/decoder分发；main保留IPC载荷适配、日志文件和GUI批处理。
 - [x] 继续复用SerialPortClaimTable和发送codec；SerialSessionService持有唯一物理端口与原SerialControl，无第二个端口持有者。
 - [x] 在解码、显示和丢弃策略之前统一记录seq、绝对偏移、receivedAt，并将来源回执传入解码，保留跨包首字节时间和sourceSeqRange。
 - [x] 内部精确计数与对外十进制字符串映射；插件run内number偏移独立。默认在Number.MAX_SAFE_INTEGER-maxFeedBytes预算后、继续feed前同配置换run，旧run先finish完整提交，新run从0开始；失败明确回退，不发送不精确offset。
-- [ ] 将原始数据分发给现有 DecoderSource、raw 显示/图表及历史；以后等待器使用同一来源。
+- [x] 核心先记录原始历史和来源回执，再分发给现有DecoderSource及本地raw显示/图表适配；OperationService等待器观察同一历史。显示清空/延迟/窗口缺失不删除历史或触发重解码。
 - [ ] 将RX ended、解码drain、projection completed与旧连接历史生命周期分开。已验证物理close立即撤销租约/结束原始历史，同组重连等待旧decoderDrain；稳定投影完成/保留状态仍待S7B。
 - [ ] 保留现有 GUI 解码、日志保存、HEX、过滤、自动触发的行为；界面清屏不删除源历史。
 
@@ -268,4 +268,4 @@ M3 门槛：实际 Agent 可按文档完成完整流程；权限与失败路径�
 
 代码起点：SerialControl 统一发送，OperationService 维护有界操作与requestId索引，API/CLI支持write/wait-for/exchange/get/find/cancel；B必须另勾writeGroups才可发送。
 
-接续：本地stdio MCP基础代码已完成，实际Agent互通仍待验收。S2已补共享RX来源、BigInt绝对范围、自动run轮换及独立连接核心；下一步将main中的RX历史/decoder分发与显示批处理边界继续拆开，稳定投影/网络logs仍后置。插件解析状态不跨run迁移。S6需真实硬件写入/接管/隧道故障验收。用户已完成服务器反向SSH只读与持续观测，原生免运行时CLI及完整平台/安装包验收未完成。同实例内存去重不保证exactly-once或崩溃恢复，不等同M2/M3完成。
+接续：本地stdio MCP基础代码已完成，实际Agent互通仍待验收。S2已补共享RX来源、BigInt绝对范围、自动run轮换、独立连接核心及核心RX分发；后续核验生命周期/GUI整合与资源预算，稳定投影/有界logs历史及脱敏另按S7B实施。插件解析状态不跨run迁移。S6需真实硬件写入/接管/隧道故障验收。用户已完成服务器反向SSH只读与持续观测，原生免运行时CLI及完整平台/安装包验收未完成。同实例内存去重不保证exactly-once或崩溃恢复，不等同M2/M3完成。

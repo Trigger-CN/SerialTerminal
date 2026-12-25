@@ -543,10 +543,10 @@ inputSchema 限定枚举、长度、必填字段和 additionalProperties；outpu
 
 ## 12. 建议模块边界
 
-当前连接、历史、发送仲裁和远程适配的模块边界如下；连接核心已从main提取，RX分发和稳定网络日志投影仍待后续。详细任务与复用范围见开发计划S2、S7B。
+当前连接、原始RX分发、历史、发送仲裁和远程适配的模块边界如下；核心已从main提取，本地显示/日志由main适配，稳定网络日志投影仍待后续。详细任务与复用范围见开发计划S2、S7B。
 
 ```text
-src/serial/serial-session-service.js   分组连接/取消/清理、代次、端口占用，持有SerialControl
+src/serial/serial-session-service.js   分组连接/取消/清理、端口占用、原始RX分发，持有SerialControl
 src/serial/serial-history.js           原始历史、时间/范围索引及字符视图
 src/serial/serial-control.js           唯一发送队列、TTL租约、fencing与接管
 src/remote/operation-service.js        去重、等待器、操作状态与取消
@@ -558,7 +558,7 @@ src/remote/mcp-*.js                   A侧本地stdio工具映射和版本协商
 cli/                                 命令解析、JSON/NDJSON展示
 ```
 
-SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWindow或IPC；端口工厂由main注入。它复用SerialPortClaimTable和SerialControl，物理close先结束历史/租约，旧decoder异步drain后才完成日志及GUI通知，同组重连等待该收尾并再次检查取消。main仍维护RX历史/解码分发、显示批处理、吞吐历史和日志文件，不将该增量视为完整S2。发布CLI时只打包所需客户端模块，不引入serialport/node-pty重编译需求。
+SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWindow或IPC；端口工厂由main注入。它复用SerialPortClaimTable和SerialControl，物理close先结束历史/租约，旧decoder异步drain后才完成日志及GUI通知，同组重连等待该收尾并再次检查取消。有效非空RX在核心一次取时间、history.push分配来源、decoder.push携同一回执，然后通知本地适配；等待器观察同一历史。main只维护显示批处理、吞吐历史和日志文件，清空显示桶不删原始历史、不重启或重放解码。核心回调仍为同步，不新增任意慢消费者的无界队列。发布CLI时只打包客户端模块，不引入serialport/node-pty重编译需求。
 
 当前SerialHistory在解码前编号，并向本地DecoderSource传入冻结的session/seq/偏移/时间回执。raw/records带sourceSessionId/sourceSeqRange；宿主绝对范围和eventSeq使用BigInt并序列化为十进制字符串。插件run用安全number，在输入预算耗尽后继续feed前同配置自动轮换；旧finish完整结算，新run从0映射到连续绝对边界，保持原始session/cursor、projectionId与eventSeq。插件帧状态不迁移；失败按既有边界回退原字节。DecoderSource.retained只保留解码未提交输入，不能作API历史；内部事件（含run-boundary）仍不是稳定网络schema，投影历史和网络脱敏待实现。GUI drain/ack不代表远程读取或持久化确认。
 

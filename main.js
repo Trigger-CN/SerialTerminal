@@ -3167,9 +3167,9 @@ const serialService = new SerialSessionService({
     writeLog(`\r\n[SERIAL CONNECTED] ${path} ${baudRate} ${dataBits}N${stopBits}\r\n`, session.groupId);
     initializeThroughputState(session);
   },
-  onData: (session, data, connectionSessionId) => {
+  onData: (session, data, connectionSessionId, receivedAt) => {
     bufferRawSerialBytes(data, session.groupId);
-    queueSerialOutput(session, data, connectionSessionId);
+    queueSerialOutput(session, data, connectionSessionId, receivedAt);
   },
   onError: (session, error, connectionSessionId) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -3303,16 +3303,13 @@ function flushSerialOutputQueue() {
   }
 }
 
-function queueSerialOutput(session, data, sessionId) {
+function queueSerialOutput(session, data, sessionId, receivedAt) {
   if (!session) return;
   let entries = session.outputBuckets.get(sessionId);
   if (!entries) {
     entries = [];
     session.outputBuckets.set(sessionId, entries);
   }
-  const receivedAt = Date.now();
-  const sourceRecord = session.remoteSessionId ? remoteService.history.push(session.remoteSessionId, data, receivedAt) : undefined;
-  logCodecService.push(session.groupId, sessionId, data, receivedAt, sourceRecord);
   entries.push({ data: Buffer.from(data), receivedAt });
   if (!session.outputFlushScheduled) {
     session.outputFlushScheduled = true;

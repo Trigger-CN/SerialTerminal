@@ -9,6 +9,9 @@ const { SerialOutputBuckets } = require('../src/serial/serial-output-buckets');
 const { SerialDataParser, MAX_UNTERMINATED_LINE } = require('../src/serial/serial-data-parser');
 const { HexStreamFormatter } = require('../src/terminal/hex-formatter');
 const { CodecTextOutput } = require('../src/log-codecs/output');
+const { EventEmitter } = require('node:events');
+const { SerialSessionService } = require('../src/serial/serial-session-service');
+const { SerialHistory } = require('../src/serial/serial-history');
 const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 function extract(source, name) {
@@ -16,7 +19,7 @@ function extract(source, name) {
     assert.ok(start >= 0, name);
     return source.slice(start, source.indexOf('\n}', start) + 2);
 }
-function fixture(mode = 'text') {
+async function fixture(mode = 'text') {
     const handlers = {}, writes = [], logs = [], callbacks = [];
     const buckets = new SerialOutputBuckets();
     const runtimes = new Map(), decoders = new Map(), formats = new Map(), counters = new Map();
@@ -54,26 +57,39 @@ function fixture(mode = 'text') {
         formats.set(id, new HexStreamFormatter({ bytesPerLine: 8, idleFlushMs: 1000 }, lines => context.writeHexLines(id, lines)));
     }
     let now = 1000;
-    class Clock extends Date { static now() { return now; } }
-    const sessions = new Map(['default', 'g-2'].map(id => [id, { groupId: id, outputBuckets: new Map() }]));
-    const mainContext = vm.createContext({ Buffer, Uint8Array, Date: Clock, serialSessions: sessions,
-        logCodecService: { push: (id, sessionId, bytes, receivedAt) => callbacks.push(() => context.dispatchDecodedEvent(id, { kind: 'raw', bytes, receivedAt })) },
+    class Port extends EventEmitter {
+        open(callback) { this.isOpen = true; callback(); }
+        close() { this.isOpen = false; this.emit('close'); }
+    }
+    const service = new SerialSessionService({
+        createPort: () => new Port(), history: new SerialHistory(), now: () => now,
+        decoder: { start: async () => {}, finish: async () => {},
+            push: (id, sessionId, bytes, receivedAt) => callbacks.push(() => context.dispatchDecodedEvent(id, { kind: 'raw', bytes, receivedAt })) },
+        onCreateSession: session => { session.outputBuckets = new Map(); },
+        onData: (session, bytes, id, receivedAt) => mainContext.queueSerialOutput(session, bytes, id, receivedAt)
+    });
+    const mainContext = vm.createContext({ Buffer, Uint8Array, serialSessions: service.sessions,
         setImmediate: fn => callbacks.push(fn), mainWindow: { isDestroyed: () => false,
             webContents: { send: (name, payload) => handlers[name]({}, payload) } } });
     vm.runInContext(extract(main, 'queueSerialOutput') + '\n' + extract(main, 'flushSerialOutputQueue'), mainContext);
+    for (const groupId of ['default', 'g-2']) await service.connect({ groupId, path: groupId, baudRate: 9600 });
     return { context, writes, logs, buckets, runtimes, formats, handlers,
         receive(text, at, id = 'default') {
-            now = at; mainContext.queueSerialOutput(sessions.get(id), Buffer.isBuffer(text) ? text : Buffer.from(text), 1);
+            now = at; service.get(id).port.emit('data', Buffer.isBuffer(text) ? text : Buffer.from(text));
         },
         deliver() { while (callbacks.length) callbacks.shift()(); },
         restore() { context.flushSerialOutputQueue(); },
-        close() { for (const formatter of formats.values()) formatter.dispose(); }
+        async close() {
+            for (const formatter of formats.values()) formatter.dispose();
+            for (const session of service.sessions.values()) service.disconnect(session.groupId);
+            await Promise.all([...service.sessions.values()].map(session => session.decoderDrain));
+        }
     };
 }
 const stamp = at => new Date(at).toLocaleTimeString('en-GB', { hour12: false }) + '.' + String(new Date(at).getMilliseconds()).padStart(3, '0');
 
-test('delayed background delivery and frame drain preserve each reception time in main/filter and saved log', () => {
-    const f = fixture();
+test('delayed background delivery and frame drain preserve each reception time in main/filter and saved log', async () => {
+    const f = await fixture();
     try {
         f.receive('first\n', 1000); f.receive('other\n', 2500, 'g-2'); f.receive('second\n', 3000);
         assert.equal(f.writes.length, 0);
@@ -89,22 +105,22 @@ test('delayed background delivery and frame drain preserve each reception time i
             assert.equal(f.logs.filter(w => w.term === term).map(w => w.output).join(''), output.replace(/\r\n/g, '\n'));
         }
         assert.ok(f.writes.find(w => w.term === 'g-2').output.includes(`[${stamp(2500)}] [0001] other`));
-    } finally { f.close(); }
+    } finally { await f.close(); }
 });
 
-test('partial text line uses its first chunk time and subsequent lines use their own time', () => {
-    const f = fixture();
+test('partial text line uses its first chunk time and subsequent lines use their own time', async () => {
+    const f = await fixture();
     try {
         f.receive('par', 1000); f.deliver(); f.restore();
         f.receive('tial\nnext\n', 9000); f.deliver(); f.restore();
         const output = f.writes.filter(w => w.term === 'default').map(w => w.output).join('');
         assert.ok(output.includes(`[${stamp(1000)}] [0001] partial`));
         assert.ok(output.includes(`[${stamp(9000)}] [0002] next`));
-    } finally { f.close(); }
+    } finally { await f.close(); }
 });
 
-test('HEX complete and delayed idle-flush lines retain first byte time across batches', () => {
-    const f = fixture('hex');
+test('HEX complete and delayed idle-flush lines retain first byte time across batches', async () => {
+    const f = await fixture('hex');
     try {
         f.receive(Buffer.from([1, 2]), 1000); f.deliver();
         f.receive(Buffer.from([3, 4, 5, 6, 7, 8, 9]), 9000); f.deliver(); f.restore();
@@ -114,21 +130,21 @@ test('HEX complete and delayed idle-flush lines retain first byte time across ba
             assert.ok(output.includes(`[${stamp(1000)}] [0001] 00000000`), output);
             assert.ok(output.includes(`[${stamp(9000)}] [0002] 00000008`), output);
         }
-    } finally { f.close(); }
+    } finally { await f.close(); }
 });
 
-test('split multibyte characters remain intact during timestamped replay', () => {
-    const f = fixture();
+test('split multibyte characters remain intact during timestamped replay', async () => {
+    const f = await fixture();
     try {
         const text = Buffer.from('中\n');
         f.receive(text.subarray(0, 1), 1000); f.deliver(); f.restore();
         f.receive(text.subarray(1), 2000); f.deliver(); f.restore();
         assert.ok(f.writes.find(w => w.term === 'default').output.includes('中'));
-    } finally { f.close(); }
+    } finally { await f.close(); }
 });
 
-test('missing or malformed IPC timestamp segments fall back to the saved payload time', () => {
-    const f = fixture('hex');
+test('missing or malformed IPC timestamp segments fall back to the saved payload time', async () => {
+    const f = await fixture('hex');
     try {
         for (const timestamps of [undefined, [{ byteLength: 999, receivedAt: 1000 }], [null]]) {
             f.handlers['serial-output-bytes']({}, { groupId: 'default', sessionId: 1, bytes: Buffer.from('fallback\n'), receivedAt: 6000, timestamps });
@@ -136,7 +152,7 @@ test('missing or malformed IPC timestamp segments fall back to the saved payload
         f.restore();
         const output = f.writes.filter(w => w.term === 'default').map(w => w.output).join('');
         assert.equal(output.split(`[${stamp(6000)}]`).length - 1, 3);
-    } finally { f.close(); }
+    } finally { await f.close(); }
 });
 
 test('parser flush, oversized lines, and reset keep or clear the saved start time', () => {

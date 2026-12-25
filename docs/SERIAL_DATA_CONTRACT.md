@@ -1,6 +1,6 @@
 # 串口原始数据、日志解码与远程读取共用契约
 
-状态：共用契约部分落地。已实现独立连接核心、原始RX有界历史、会话/seq/绝对偏移回执与本地解码来源映射，宿主偏移/eventSeq精确计数及安全预算下自动run轮换；RX分发与显示批处理仍由main适配，网络logs投影和脱敏仍为设计目标。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
+状态：共用契约部分落地。已实现独立连接与RX分发核心、原始RX有界历史、会话/seq/绝对偏移回执与本地解码来源映射，宿主偏移/eventSeq精确计数及安全预算下自动run轮换；main仅适配本地日志和显示批处理，网络logs投影和脱敏仍为设计目标。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
 
 ## 1. 审核结论与共用范围
 
@@ -129,7 +129,9 @@ codec 切换/资源变化导致固定投影结束时，日志等待器返回明�
 
 需要区分连接 RX ended 与日志 projection completed。关闭连接后的保留历史，在同一服务实例、原会话授权仍有效且未过期时允许有界读取（包括 drain 结果）；新连接必须使用新 sessionId，不允许操作旧会话或迁移 cursor。服务重启仍按实例变化处理。HTTP 客户端断开/取消读、API 禁用均不得关闭物理串口或本地解码；CLI/MCP 退出不影响 GUI 使用。
 
-当前连接核心为 `SerialSessionService`：持有分组会话、端口占用表及原 `SerialControl`，通过注入端口工厂、history、decoder和本地回调接入应用；不导入Electron、不访问mainWindow/IPC。物理close先禁止旧输入、撤销控制并结束原始历史，再异步finish旧解码及收尾日志；同组新连接必须等待decoderDrain，等待期间的取消在启动新decoder/端口前生效。新连接先清空旧remoteSessionId，仅在history.open成功时设置新身份，容量失败不能沿用旧物理会话。GUI吞吐历史、日志文件和输出桶仍由main回调维护，RX历史/解码分发尚未迁出该回调。
+当前核心为 `SerialSessionService`：持有分组会话、端口占用表及原 `SerialControl`，通过注入端口工厂、history、decoder和本地回调接入应用；不导入Electron、不访问mainWindow/IPC。物理close先禁止旧输入、撤销控制并结束原始历史，再异步finish旧解码及收尾日志；同组新连接必须等待decoderDrain，等待期间的取消在启动新decoder/端口前生效。新连接先清空旧remoteSessionId，仅在history.open成功时设置新身份，容量失败不能沿用旧物理会话。
+
+核心在连接代次校验后处理每个非空RX：一次取接收时间，先history.push，随后decoder.push携带该次冻结回执，最后调用onData(session, bytes, connectionSessionId, receivedAt, sourceRecord)供本地原始日志/显示使用。history和decoder沿用各自复制及预算；无可用历史身份时仍本地解码/显示，不伪造session或seq。OperationService等待器订阅同一原始历史。GUI吞吐历史、日志文件和输出桶仍由main维护，显示queue/flush只消费已给定时间；清空/丢弃显示桶、延迟flush或窗口缺失均不删除历史、不推进远程游标、不重复解码。解码处理不在RX回调中await；本地回调仍同步调用，不承诺任意慢回调不会阻塞事件循环。
 
 ## 6. ELF 与远程权限
 
@@ -153,4 +155,4 @@ API read 权限也不应自动扩大为任意解码输出权限：本地适配�
 
 验收补充：GUI/API 对同一投影字段一致；字符与 Pigweed 帧跨包；一帧多记录且分页不重不漏；seq/绝对偏移字符串与run数值映射；codec 切换时 raw cursor 有效而 logs 不跨投影；解码迟到不匹配写前数据；旧连接drain可读而lease已失效；slow reader不阻塞RX；raw与投影分别淘汰；字段脱敏、资源/启动路径不泄漏；无权通过只读请求启动脚本；API禁用不停止本地解码；单条事件膨胀和响应字节/记录双预算。
 
-最近增量验证：新增11项连接核心测试，全量938项通过；覆盖无窗口读写、claim/分组/代次隔离、各阶段取消、迟到open及失败、物理close时历史/租约立即结束和drain后重连。既有来源映射及9项run轮换测试继续通过，含真实本地Python JSONL多进程；大偏移仍为播种计数验证。未新增硬件/安装包/实际Agent客户端验收，网络logs投影和完整S2/S7B验收仍未完成。
+最近增量验证：新增8项核心RX分发测试，全量946项通过；覆盖无显示采集、回执/时间同源、空/迟到/跨组RX、无历史身份、真实DecoderSource配模拟慢worker及队列回退、显示清空/缺失窗口与游标续读，含实际OperationService配模拟端口的同步exchange应答。既有11项核心生命周期、来源映射、9项run轮换及时间/HEX/过滤/日志测试继续通过。未新增硬件/安装包/实际Agent客户端验收，网络logs投影和完整S2/S7B验收仍未完成。

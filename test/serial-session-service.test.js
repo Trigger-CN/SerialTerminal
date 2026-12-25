@@ -20,9 +20,9 @@ function fixture(t, hooks = {}) {
   }
   const service = new SerialSessionService({
     createPort: options => new Port(options), history,
-    decoder: { start: async (...args) => starts.push(args), finish: async (...args) => finishes.push(args) },
+    decoder: { start: async (...args) => starts.push(args), push: () => {}, finish: async (...args) => finishes.push(args) },
     onConnected: session => events.push(['connected', session.groupId, session.connectionSessionId]),
-    onData: (session, bytes, id) => { history.push(session.remoteSessionId, bytes); events.push(['data', session.groupId, id, bytes.toString()]); },
+    onData: (session, bytes, id) => events.push(['data', session.groupId, id, bytes.toString()]),
     onError: (session, error) => events.push(['error', session.groupId, error.message]),
     onDisconnected: session => events.push(['disconnected', session.groupId]),
     onDrained: session => events.push(['drained', session.groupId, session.connectionSessionId]),

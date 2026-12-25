@@ -377,10 +377,10 @@ test('serial output is batched per animation frame before terminal rendering', (
   assert.match(renderer, /for \(const batch of serialOutputBuckets\.drain\(\)\) \{[\s\S]*?dispatchSerialBatch\(batch\.groupId, batch\.buffer\.subarray\(offset, offset \+ byteLength\), receivedAt\);/);
   assert.doesNotMatch(renderer, /const bytes = Buffer\.concat\(queued\)/);
   assert.match(renderer, /const buffer = Buffer\.from\(bytes\.buffer, bytes\.byteOffset, bytes\.byteLength\)[\s\S]*?queueSerialOutput\(buffer, groupId, receivedAt\)/);
-  assert.match(main, /function queueSerialOutput\(session, data, sessionId\)/);
+  assert.match(main, /function queueSerialOutput\(session, data, sessionId, receivedAt\)/);
   assert.match(main, /setImmediate\(flushSerialOutputQueue\)/);
   assert.match(main, /Buffer\.concat\(entries\.map\(entry => entry\.data\), byteCount\)/);
-  assert.match(main, /queueSerialOutput\(session, data, connectionSessionId\)/);
+  assert.match(main, /queueSerialOutput\(session, data, connectionSessionId, receivedAt\)/);
   assert.match(renderer, /function flushPendingSerialOutput\(\)/);
   // P4：比较基准从模块级 receiveDisplayMode 改为本分组切换前的值 previous，
   // 否则非默认分组的切换会拿默认分组的值做比较。两条不变量依然成立：
@@ -675,7 +675,7 @@ test('chart tabs discover sample fields and consume raw serial bytes independent
   assert.match(main, /sendAction\('export-chart-window'\)/);
   assert.match(main, /sendAction\('move-to-other-pane'\)/);
   assert.match(main, /sendAction\('close-chart-tab'\)/);
-  assert.match(main, /const receivedAt = Date\.now\(\)/);
+  assert.match(main, /onData: \(session, data, connectionSessionId, receivedAt\)/);
   assert.match(main, /entries\.push\(\{ data: Buffer\.from\(data\), receivedAt \}\)/);
   assert.match(styles, /\.chart-navigator-window\s*\{/);
   assert.match(styles, /\.chart-navigator\s*\{[^}]*bottom:\s*28px;[^}]*overflow:\s*hidden;/s);

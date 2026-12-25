@@ -8,9 +8,9 @@ class SerialSessionService {
   constructor({ createPort, history, decoder, getReceiveCodec = () => undefined,
     onCreateSession = () => {}, beforeConnect = () => {}, onConnected = () => {},
     onData = () => {}, onError = () => {}, onDisconnected = () => {}, onDrained = () => {},
-    onWarning = () => {}, onControlChange = () => {} }) {
+    onWarning = () => {}, onControlChange = () => {}, now = () => Date.now() }) {
     Object.assign(this, { createPort, history, decoder, getReceiveCodec, onCreateSession, beforeConnect,
-      onConnected, onData, onError, onDisconnected, onDrained, onWarning });
+      onConnected, onData, onError, onDisconnected, onDrained, onWarning, now });
     this.sessions = new Map();
     this.claims = new SerialPortClaimTable();
     this.control = new SerialControl({ getSession: groupId => this.get(groupId), onChange: onControlChange });
@@ -103,9 +103,13 @@ class SerialSessionService {
         session.port = port;
         session.portPath = path || session.portPath;
         port.on('data', data => {
-          if (session.port !== port || session.cleanupComplete || session.sessionId !== connectionSessionId) return;
+          if (session.port !== port || session.cleanupComplete || session.sessionId !== connectionSessionId || !data.length) return;
+          const receivedAt = this.now();
           session.throughput.rxCurrentBytes += data.length;
-          this.onData(session, data, connectionSessionId);
+          // Capture once before display batching or dropping, and pass the same evidence to every consumer.
+          const sourceRecord = session.remoteSessionId ? this.history.push(session.remoteSessionId, data, receivedAt) : undefined;
+          this.decoder.push(groupId, connectionSessionId, data, receivedAt, sourceRecord);
+          this.onData(session, data, connectionSessionId, receivedAt, sourceRecord);
         });
         port.on('error', error => {
           if (session.port !== port || session.cleanupComplete) return;
