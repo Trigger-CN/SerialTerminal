@@ -1,6 +1,6 @@
 # 串口原始数据、日志解码与远程读取共用契约
 
-状态：共用契约部分落地。已实现独立连接/RX核心、原始RX有界历史、精确来源映射与安全run轮换；新增版本1稳定投影事件流及生产解码服务的本地订阅，复用现有解码结果并排除宿主私有字段。独立投影历史、发布授权及网络logs尚未实现，features.logs仍为false。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
+状态：共用契约部分落地。已实现独立连接/RX核心、原始RX有界历史、精确来源映射、安全run轮换，以及版本1稳定投影事件流和独立有界ProjectionHistory，均接入生产解码服务。历史当前仅供B内部读取；发布授权及HTTP/CLI/MCP logs尚未实现，features.logs仍为false。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
 
 ## 1. 审核结论与共用范围
 
@@ -17,7 +17,7 @@
 | 流控 | 共用有界队列/历史基础设施和缺口约定 | 远端慢读不阻塞真实串口；插件慢处理有独立回退策略 |
 | 取消/权限 | 由各自服务调用明确入口并产生可观察状态 | 取消一次读取不停止全局解码；写租约不授权执行代码 |
 
-下图是包含后续 logs 的目标结构。当前 raw/text、本地解码来源和稳定投影事件转换已实现；API logs 发布、独立投影历史及本地发布授权尚未实现，不能据此推断网络日志可读。
+下图包含当前存储与后续网络发布结构。raw/text、本地解码来源、稳定事件及独立投影历史已实现；API logs 发布及本地发布授权尚未实现，不能据此推断网络日志可读。
 
 ```mermaid
 flowchart TB
@@ -28,7 +28,8 @@ flowchart TB
     Decode --> Projection["统一投影事件：来源范围、records、状态"]
     Journal --> Text["字符 text 投影：编码与检查点"]
     Projection --> GUI["GUI 格式化 / 过滤 / 文本日志"]
-    Projection --> API["授权过滤与脱敏后的 API logs 视图"]
+    Projection --> ProjectionHistory["独立有界投影历史 / 固定投影检查点"]
+    ProjectionHistory -.-> API["后续：授权过滤与脱敏后的 API logs 视图"]
     History --> API
     Text --> API
     API --> Clients["SSH 隧道 → CLI / MCP → Agent"]
@@ -53,7 +54,7 @@ flowchart TB
 
 ## 3. 共用日志事件与载荷
 
-当前 `ProjectionStream` 将已验证的本地 raw/records/diagnostic/boundary 及宿主状态转换为版本1稳定事件；不直接转发 wire JSON/IPC，也不改变 GUI/文本日志现有消费路径。生产解码服务提供本地订阅，未来独立历史和网络发布复用该流。未实现网络查询、发布授权或投影历史。
+当前 `ProjectionStream` 将已验证的本地 raw/records/diagnostic/boundary 及宿主状态转换为版本1稳定事件；不直接转发 wire JSON/IPC，也不改变 GUI/文本日志现有消费路径。生产解码服务先写入独立 `ProjectionHistory`，再通知本地订阅者；复用同一解码结果，不增开worker。尚未实现网络查询或发布授权。
 
 下面示例符合已实现的事件形状，标识/内容为示意，不是当前 HTTP API 响应：
 
@@ -101,10 +102,37 @@ projectionId 表示一份来源、适配器 ID/版本、普通选项、固件资
 - log 仅复制 message、ending、level、module、sourceLocation；文件名同时按 Windows/POSIX basename 处理。仅内置 Pigweed codec 的 attributes.pigweed.flags（无符号32位）和8位十六进制 token 进入属性；自定义属性和其他字段不复制。message/level/module 仍是设备派生外部数据，不承诺移除其中业务敏感信息；JSON输出转义控制字符，不直接执行。
 - 当前 raw-span 仅保留来源范围/接收seq/时间和 unrecognized 或 decode-fallback 原因，没有可选 text 或Base64正文；原始取证仍走 raw。缺少或错配物理来源时发 PROJECTION_SOURCE_INVALID 宿主诊断，不伪造设备事件。
 - diagnostic 只保留有界安全错误码，不复制消息/stderr。状态只提供 codec ID、适配器版本、资源 key/format/SHA256/valid或unknown及firmwareMatch；没有路径、启动参数、选项、描述文件或任意资源元数据。当前没有设备固件身份验证机制，匹配保持 unknown（显式 mismatched 可保守报告），不会采信 matched 声明或由资源valid升级为设备匹配。
-- 每稳定事件最大65,536字节、最多4,096条record；一个unit膨胀超限时以同一事件位置输出 PROJECTION_EVENT_TOO_LARGE，带原始范围，不裁剪message、不分拆unit。后续网络页必须将该标记映射为明确错误，不得静默越过。当前只有事件流，没有读取页。
+- 每稳定事件最大65,536字节、最多4,096条record；一个unit膨胀超限时以同一事件位置输出 PROJECTION_EVENT_TOO_LARGE，带原始范围，不裁剪message、不分拆unit。本地历史读取已将该标记映射为明确错误，调用者显式接受后才可选用后继检查点。
 - 配置切换先draining/结算旧输出，再发带nextProjectionId的codec-boundary和旧投影completed，新投影独立从1编号。同配置偏移轮换只换runId，保持投影和序号连续。物理RX结束可先于最终事件；完成停止后才completed，停止失败为failed。dispose尽力清理不当作成功completed，晚到输出不能复活已完成投影。
 - 多个本地订阅者接收同一深度冻结事件；某个订阅者抛错被隔离，取消订阅不停止解码。本层不建立异步无界队列，不保证任意慢同步订阅者不阻塞事件循环；订阅接口尚非授权网络发布入口。
 
+
+### 3.2 已实现的独立本地投影历史
+
+`ProjectionHistory` 仅接收稳定事件，复制并深度冻结后保留，不消费GUI输出或插件wire JSON。raw与投影存储、淘汰和游标分别独立；raw范围已淘汰不妨碍保留日志读取，也不证明原字节仍可回放。服务dispose清空历史，无磁盘归档。
+
+| 预算 | 当前默认值 |
+| --- | --- |
+| 投影摘要 | 最多128份，包含session、codec、最新/最早eventSeq、状态和可用后继ID |
+| 每投影事件 | 2 MiB编码JSON、8,192个事件 |
+| 全局事件 | 16 MiB编码JSON、65,536个事件 |
+| 事件保留 | 自入库起最多10分钟，使用单调时钟 |
+| completed/failed摘要 | 自首次终态起最多10分钟，可被容量更早淘汰 |
+| 不透明检查点 | 最多256个，自创建起10分钟；读取不续期 |
+| 分页事件数 | 默认100，最多256 |
+| 完整结果字节 | 默认131,072，允许1,024–1,048,576字节 |
+
+事件达到任一预算即从前端淘汰；全局按入库顺序选择，不按receivedAt墙钟排序。摘要可独立于事件保留；数量满时优先移除已观察到completed/failed的投影，否则移除最早创建的活跃投影。投影整体移除同时删除其检查点，返回PROJECTION_NOT_FOUND；其后到来的高序号事件不重建不完整历史，不影响GUI或本地流订阅。新投影由eventSeq=1建立。
+
+RX ended、draining与completed分别记录。failed后的迟到事件在剩余保留期内可读，但不续期；completed不再接收后续输出。配置切换的旧投影completed摘要保留nextProjectionId，新投影独立编号；run轮换不改变投影。读取不自动跨投影。
+
+当前内部read(sessionId, projectionId, options, meta)只接受start=now|earliest、cursor、maxEvents和maxResultBytes；start与cursor互斥，省略起点为now。返回完整 `{ok:true,data:{sessionId,projectionId,policyVersion:1,view:'logs',events,projectionState,nextCursor,truncated,completed},meta}`。maxResultBytes计量这一完整封装的UTF-8 JSON，含meta、游标和最终布尔值；完整事件不分拆、不裁剪message。truncated仅表示尚有后续事件，completed仅在读到completed投影末尾时为true；failed不会伪装成功完成。
+
+检查点绑定本history实例、sessionId、projectionId、固定policyVersion=1和精确BigInt事件位置。无效、过期、其他实例/投影/策略的检查点为CURSOR_INVALID；有效检查点落后于仍保留事件时为PROJECTION_GAP（410），details.earliestCursor可供调用者明确恢复。start=earliest直接从当前最早保留处读取，不承诺完整前缀。
+
+元数据或单个完整事件无法装入预算为RESULT_TOO_LARGE（413），不生成自动前移检查点；可提高预算后重读。遇到稳定流的PROJECTION_EVENT_TOO_LARGE标记时，若已有前面的事件则先返回该页，否则报同名错误（413），携eventSeq、可用sourceRange和显式nextCursor。原游标重读仍失败，只有调用者决定接受缺失后才使用该后继位置。
+
+本轮没有长轮询、HTTP路由或发布策略配置。未来网络接入仍须绑定API实例、授权和策略变更失效规则；内部history实例检查点不能直接视为这些网络保证。
 
 ## 4. raw / text / logs 与读取游标
 
@@ -171,4 +199,4 @@ API read 权限也不应自动扩大为任意解码输出权限：本地适配�
 
 验收补充：GUI/API 对同一投影字段一致；字符与 Pigweed 帧跨包；一帧多记录且分页不重不漏；seq/绝对偏移字符串与run数值映射；codec 切换时 raw cursor 有效而 logs 不跨投影；解码迟到不匹配写前数据；旧连接drain可读而lease已失效；slow reader不阻塞RX；raw与投影分别淘汰；字段脱敏、资源/启动路径不泄漏；无权通过只读请求启动脚本；API禁用不停止本地解码；单条事件膨胀和响应字节/记录双预算。
 
-最近增量验证：新增14项稳定投影测试，相关73项、全量987项通过，均无失败/取消/跳过。覆盖字段/资源/来源/BigInt、单事件膨胀、多记录、切换/轮换/停止失败、无窗口生产绑定和订阅隔离，含真实Python JSONL子进程跨字节Unicode及尾部来源。既有停止生命周期、RX分发、来源映射及GUI相关回归继续通过。环境Windows/Node20.16.0；未新增硬件/安装包/实际Agent客户端验收，网络logs历史/发布和完整S2/S7B验收仍未完成。
+最近增量验证：新增16项独立投影历史测试，相关69项、全量1003项通过，均无失败/取消/跳过。覆盖完整UTF-8封装、多级预算/缺口、检查点隔离/过期、配置后继、失败晚到不复活、raw独立淘汰，含真实Python JSONL生产服务无窗口收尾及重连旧历史读取。既有稳定事件、停止生命周期、RX来源及GUI相关回归继续通过。环境Windows/Node20.16.0；未新增硬件/安装包/实际Agent客户端验收，网络logs/发布和完整S2/S7B验收仍未完成。

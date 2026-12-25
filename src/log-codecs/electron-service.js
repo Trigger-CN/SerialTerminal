@@ -7,6 +7,7 @@ const { normalizeReceiveCodec, PIGWEED_CODEC_ID } = require('./config');
 const { prepareDecoder, readManifest, codecError } = require('./external-decoder');
 const { decodeFile } = require('./offline');
 const { ProjectionStream } = require('./projection-stream');
+const { ProjectionHistory } = require('./projection-history');
 
 async function assertExportTarget(outputPath, protectedPaths) {
   const outputKey = path.resolve(outputPath).toLowerCase();
@@ -32,7 +33,9 @@ async function commitTemporaryOutput(temporaryPath, outputPath) {
 }
 function createLogCodecService({ ipcMain, dialog, getWindow, builtinDirectory, getGroupConfig, saveGroupConfig, onProjectionError = () => {} }) {
   const connections = new Map(), projectionListeners = new Set();
+  const projectionHistory = new ProjectionHistory();
   const publish = event => {
+    projectionHistory.append(event);
     for (const listener of [...projectionListeners]) {
       try { listener(event); } catch (error) { onProjectionError(error); }
     }
@@ -181,7 +184,7 @@ function createLogCodecService({ ipcMain, dialog, getWindow, builtinDirectory, g
     if (job) { job.cancelled = true; job.cancel?.(); }
   });
   return {
-    start, finish, prepare,
+    start, finish, prepare, projectionHistory,
     bindSession(groupId, sessionId, remoteSessionId) {
       const connection = connections.get(groupId);
       if (connection?.sessionId === sessionId) connection.projection.bind(remoteSessionId);
@@ -199,6 +202,7 @@ function createLogCodecService({ ipcMain, dialog, getWindow, builtinDirectory, g
       for (const connection of connections.values()) connection.source.dispose();
       connections.clear();
       projectionListeners.clear();
+      projectionHistory.clear();
       for (const resolve of acknowledgements.values()) resolve();
     }
   };
