@@ -6,14 +6,14 @@
 
 ## 1. B：启用串口终端 API
 
-1. 启动 SerialTerminal，在左侧串口设置页点击 **Remote Agent / 远程访问**。
+1. 启动 SerialTerminal，在左侧栏 **设置** 标签页顶部点击 **Remote Agent / 远程访问**。
 2. 设置 B API 端口（默认 17321）、A 转发端口（默认 17322）。
 3. 勾选允许读取的串口组；按需另勾控制租约及远程发送。发送组必须同时有读取/控制授权，原有控制勾选不会自动升级为写权限。所有共享令牌持有者权限相同，当前不是多主体 ACL。
 4. 点击启用，确认状态中的 READ、CONTROL LEASES/NO CONTROL、WRITE/NO WRITE，以及回环 endpoint、serviceId 和实例 ID。
 5. 显示访问令牌，将其通过已授权的安全方式提供给 A。不要提交到仓库、普通 target 配置或对话日志。关闭面板会清除令牌文本显示。
 6. 正常连接目标串口。也可先连接再启用 API，已保留的接收数据可读。
 
-API 每次启动应用默认关闭，分组授权和端口选择本次运行有效，不自动从磁盘启用。停用 API 不关闭串口或本地解码；重新启用产生新 API 实例并使旧游标失效。
+API 每次启动应用默认关闭，分组授权和端口选择本次运行有效，不自动从磁盘启用。停用 API 不关闭串口或本地解码；重启 API 更换 serverInstanceId、清空游标并失去旧 operation 查询入口，但仍连接的物理 sessionId 和已保留 raw 数据可保持。重新核对会话并选择读取起点，不能沿用旧游标。
 
 serviceId 和加密令牌保存在用户数据目录独立文件 `remote-api-identity.json`，不放入普通应用配置。使用 Electron safeStorage；无可用系统加密或后端为 basic_text 时拒绝启用，不回落明文。文件损坏/不可解密时报错，不自动替换身份。复制用户配置可能复制服务身份，应由部署者明确处理。
 
@@ -94,7 +94,7 @@ node cli/st.js --config targets.json --target lab-a output read --session sess-4
 node cli/st.js --config targets.json --target lab-a output follow --session sess-42 --view text --encoding utf8 --start now --format ndjson
 ```
 
-- 有限命令默认也是 JSON，--json 可显式声明；诊断写 stderr，不把设备 ANSI 控制序列直接执行到 A 的终端。
+- 有限命令成功时 stdout 是单个 JSON 对象，--json 可显式声明；失败/诊断写 stderr，失败时 stdout 不保证有结果。设备控制字符保留为 JSON 转义，不直接执行到 A 的终端。
 - follow 必须指定 NDJSON，Ctrl+C 退出；不向串口发送 Ctrl+C 字节，不自动重连或重试。
 - 分页继续时传 `--cursor 返回的nextCursor`，沿用相同 view/encoding，不再传 --start。
 - raw 返回记录 Base64；text 是原始 RX 的字符解码，不是 Pigweed logs、终端屏幕或过滤结果。
@@ -106,7 +106,7 @@ node cli/st.js --config targets.json --target lab-a output follow --session sess
 
 ## 5. 控制租约和人工接管
 
-先在 B 面板勾选组的控制租约权限；A 从 capabilities 获取当前 serverInstanceId，从 sessions list 获取 sessionId。租约默认 30 秒，可设置 1–120 秒。每次新动作使用新的 request-id，重试同一动作保持实例、request-id 与参数完全一致。示例中的 srv-current、sess-42、lease-returned 均须替换：
+先在 B 面板勾选组的控制租约权限；A 从 capabilities 取得当前 serverInstanceId，从 sessions list 取得 sessionId。租约默认 30 秒，允许 1–120 秒。每次新动作使用新的 request-id；网络失败保留原标识并查询状态，不自动重发申请/续租等未知变更。下列 srv-current、sess-42、lease-returned 均须替换：
 
 ```sh
 node cli/st.js --config targets.json --target lab-a control acquire --session sess-42 --instance srv-current --request-id acquire-001 --controller agent-a --ttl-ms 30000 --json
@@ -168,19 +168,21 @@ POST 支持租约申请/续租/释放、`/sessions/{id}/write|wait-for|exchange`
 
 默认：每会话 8 MiB 原始数据、全局 64 MiB、每会话最多 32768 接收记录、64 个保留会话；关闭会话保留 10 分钟。原始记录可能比字节预算更早触发淘汰。历史只在内存，不保证断电留存。GUI 清屏不清历史，停用 API 不停止采集。
 
-单页最多 64 KiB 输入字节、256 个来源片段；默认 16 KiB。文本页可持有最多一个未完成字符。长轮询最多 25 秒，32 个等待/并发请求，服务速率限制 100 请求/秒。游标检查点全服务最多 256 个、闲置/创建后最长 10 分钟，容量淘汰后返回 CURSOR_INVALID；多客户端大量独立读取可能提前淘汰游标，不承诺永久保留。
+单页最多 64 KiB 输入字节、256 个来源片段；默认 16 KiB。文本页可持有最多一个未完成字符。长轮询最多 25 秒，最多 32 个等待读取/HTTP 并发，服务速率 100 请求/秒。游标检查点全服务最多 256 个，每个自创建后最长 10 分钟，可因容量更早淘汰并返回 CURSOR_INVALID；重复读取同一游标不刷新其寿命。后续页会得到新的检查点，不承诺原游标永久保留。
 
 HISTORY_GAP 返回 earliestCursor 和 decoderReset=true：调用者决定是否接受缺口，再用该游标继续。不静默跳过，不把缺口伪装为“设备没有输出”。API 停用/重启或服务实例变化后应重新查看会话和选择读取起点。
 
 ## 8. 实现与验证范围
 
-本地全量960项通过，0失败/取消/跳过；新增14项解码停止生命周期测试，相关63项通过，覆盖回退及close/预加载失败后的停止等待、并发dispose、切换中已就绪候选的退出等待、停止拒绝、同组重连与其他组/旧历史隔离，并核验真实Python JSONL子进程close。既有RX分发、MCP、来源、run轮换、时间/HEX/过滤/日志及包隔离测试继续通过。本机Windows/Node20.16.0；目标Node>=22.12未在本机验证，大数测试不等同自然累积至偏移上限的硬件验收。
+源码核对基线为 `b345ae3`；最近已有全量回归 **960 项通过，0 失败/取消/跳过**，本次文档更新未重跑全量。该增量新增 14 项解码停止生命周期测试，相关 63 项通过，覆盖回退及 close/预加载失败后的退出等待、并发 dispose、已就绪候选等待、停止拒绝、同组重连与其他组/旧历史隔离，含真实 Python JSONL 子进程 close。既有 RX 分发、MCP、来源、run 轮换和时间/HEX/过滤/日志及包隔离测试继续通过。环境为 Windows/Node20.16.0，不代表目标 Node >=22.12 或偏移自然累积至上限的硬件验收。
 
 隔离配置下Electron冒烟验证真实safeStorage、读取/控制/独立写授权、HTTP租约exchange与drain、接管/恢复及API启停，加载生产CSS并检查截图。设备由模拟端口提供；不是完整主窗口、物理串口或安装包验收。
 
 用户实机报告：Linux服务器A经反向SSH连接B，通过令牌和服务身份核对，读取COM8（921600）实际设备日志，持续观测验证通过。未提供Node版本、观测时长或吞吐测量，不能扩展为Node22/性能验收。控制租约、写入、隧道故障及重连未实测。
 
-连接/取消/清理及RX历史/解码分发已迁入无窗口依赖的SerialSessionService，GUI和远程控制共用同一会话及SerialControl；main适配原始日志、显示批处理和吞吐历史。显示桶清空/延迟/窗口缺失不删历史、不重解码；来源/BigInt及自动run轮换保持原语义。故障解码器退出前同组重连会等待，停止失败则报告错误并拒绝重连，不误报解码完成；原始历史和其他组独立。尚未完成：S2生命周期/GUI整体验收、稳定投影/网络logs、高吞吐/故障/桌面安装包验证、多主体ACL、原生免运行时CLI及MCP实际Agent互通。本轮没有新增实机验收。
+连接/取消/清理及 RX 历史/解码分发已迁入无窗口依赖的 SerialSessionService，GUI 与远程使用同一会话/SerialControl；main 适配原始日志、显示批处理及吞吐历史。显示桶清空/延迟/窗口缺失不删历史、不重解码。故障解码器退出前同组重连等待，停止失败则报告错误并拒绝重连；其他组及 retained raw 独立。核心本地回调仍同步执行，慢回调可能阻塞事件循环，高吞吐需实测。
+
+尚未实现：独立审计事件存储/查询，可选网络 logs/稳定投影历史/发布脱敏。当前仅有 operation 的标识、TX 长度/摘要及写入/响应证据和临时控制通知；不能当作完整审计。多主体 ACL、远程 manage、免运行时原生 CLI 后置。尚未通过的实机、Agent、平台及桌面安装包门槛见第 10 节；计划中的已勾选实现不代表 M1–M3 整体验收。
 
 ## 9. 本地 stdio MCP
 
@@ -217,3 +219,16 @@ Agent客户端进程需继承targets.json中tokenEnv指定的环境变量；另�
 - 工具结果同时返回structuredContent和序列化JSON文本，业务错误isError=true并保留code/来源；设备输出始终是外部数据，不能用作扩大权限的指令。
 - stdio输入每行最多512KiB、最多16个在途工具请求、stdout待发送预算4MiB；超限明确报错并在必要时关闭适配器，不无限缓存慢客户端。
 - B API的features.mcp=false表示B没有远程HTTP MCP入口，不妨碍A使用本地stdio适配器。
+
+## 10. 待执行验收清单
+
+已通过的真实证据仅为用户报告的 Linux A→反向 SSH→B COM8/921600 读取及持续观测。以下任务仍待执行；每次记录 B 代码/安装包来源、A 的 BUILD.json/包 SHA256、系统及 Node 版本、目标/会话/实例、操作步骤和结果，令牌及敏感设备内容不入报告。
+
+1. **M1 双真实服务路由**：配置 lab-a/lab-b 的不同 A 端口、各自身份和凭据；分别执行 check、sessions list 和显式 session 的 raw/text 读取。确认同名端口仍归正确服务；在隔离测试配置中交换隧道路由或预期 serviceId，应报身份/认证错误，不自动信任。
+2. **M1 隧道中断与补读**：保存 meta、sessionId 和 nextCursor，手动中断/恢复隧道。B 持续采集；A 的 follow 应报错结束。重建后先 check，若实例/会话未变再用原 cursor 补读；淘汰则明确 HISTORY_GAP/CURSOR_INVALID。另测试 API 停启后旧游标失效、物理 session 可保持，串口重连则产生新 sessionId。
+3. **M2 真实受控交互**：选定已确认安全的设备命令，在 B 分别勾控制与发送，按第 5–6 节 acquire→exchange --wait→get/find→release。检查 writeStage、响应、超时及 executionUnknown；未授 write 的组即使有租约也不能发送。不要直接把示例 AT 用于用途不明的设备。
+4. **M2 接管与故障**：在有安全指令的前提下验证两个客户端竞争、TTL 失效、GUI 收回、逐键/粘贴/输入/快捷/周期/自动触发仲裁，以及释放后自动任务保持暂停。验证 POST 回执丢失后只按原 requestId 查询；设备拔插/写后断连、休眠/唤醒不能触发自动补发。
+5. **M3 实际 Agent**：选定客户端并按第 9 节启动 MCP，完成初始化、工具列举、显式会话读取、受控 exchange、取消/结果查询、错误目标拒绝和实例重启处理；确认 stdout 无诊断混入，退出租约按回执/TTL 收尾。协议子进程测试不能代替此项。
+6. **S2/S8 平台及安装包**：在要求的 Node >=22.12、Windows/Linux 环境用解包 CLI 复现；B 安装桌面包后验证 safeStorage、API 开关、Python/解码资源、完整窗口和收尾。记录高吞吐/慢读的持续时间、速率、内存/淘汰及 GUI 行为，区分显示丢弃与 raw 历史缺口。
+
+独立审计和 S7B logs 需要先完成代码，再另做其契约/权限/保留/脱敏验收；上述流程不能补足尚不存在的能力。

@@ -1,6 +1,6 @@
 # SerialTerminal API + CLI/MCP 远程 Agent 接入设计
 
-状态：SSH、API/CLI读写租约恢复、Node便携分发及本地stdio MCP基础实现已具备，见[使用说明](REMOTE_AGENT_USAGE.md)。用户已报告Linux服务器经反向SSH读取物理串口及持续观测通过。MCP实际Agent互通、控制/写入故障实机验收、logs及原生CLI仍待完成；本机Windows/Node20测试不代表Node22验收。
+状态核对基线：`b345ae3`。回环 API、CLI 读写/租约/操作恢复、Node 便携分发及本地 stdio MCP 已实现，见[使用说明](REMOTE_AGENT_USAGE.md)。用户已通过 Linux 反向 SSH 物理串口读取及持续观测；完整 M1–M3 验收仍未通过。本文同时保留标明为后续的设计；完成状态以[开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)为准。独立审计服务、网络 logs 和免运行时原生 CLI 尚未实现。
 
 ## 1. 目标与结论
 
@@ -23,29 +23,30 @@ MCP 不替代 API，SSH 不替代应用权限。暂不做虚拟 COM 驱动、远
 
 ## 2. 当前项目证据与改造位置
 
-行号为本次调研时的位置，后续代码调整以符号为准。
+以下按当前符号/模块核对，不依赖会随提交漂移的行号。
 
-| 位置 | 已有事实 | 设计影响 |
+| 位置 | 当前职责 | 边界 |
 | --- | --- | --- |
-| `package.json` | Electron 28、serialport 13、xterm.js 6、iconv-lite、node-pty | 使用现有 Node 技术栈；CLI 不应依赖 Electron 或原生串口模块 |
-| `main.js` / `serialSessions`，约 3083 行 | 按 groupId 管理多串口会话 | 保留分组绑定，增加对外的不透明会话 ID |
-| `main.js` / `writeSerialPayload`，约 3269 行 | 校验 sessionId、编码并调用 port.write | 可复用编码；需加入统一仲裁、请求去重和明确写入状态 |
-| `main.js` / `connect-serial`，约 3311 行 | 打开串口与日志、配置、UI 通知耦合 | 抽出共享服务，IPC 和 HTTP 调同一服务 |
-| `main.js` / data 回调，约 3388 行 | 原始 RX 进入日志和 UI 队列 | 历史与等待器应在此路径分发，先于有损显示队列 |
-| `main.js` / `flushSerialOutputQueue`，约 3204 行 | 无主窗口时不继续送出该批 UI 数据 | 不能拿 UI 输出队列实现远程历史 |
-| `src/serial/serial-port-claims.js` | 分组之间互斥占用物理端口 | 与远程写租约不同，两层都保留 |
-| `src/serial/serial-codec.js` | Text/Hex、编码、换行和大小校验 | 建立外部 schema 到现有 codec 的明确映射 |
-| `src/serial/serial-text-stream.js` | 支持跨包解码，但主要按行产生记录 | 可参考解码实现；提示符等待不能等换行才匹配 |
-| `renderer.js` / serial-output-bytes，约 7486 行 | 接收后再进入显示、图表等管线 | 远程 API 不依赖 renderer、焦点或活动标签 |
-| `README.md` / 已知实现特点 | nodeIntegration=true、contextIsolation=false；日志缓冲刷盘 | API 不暴露窗口/脚本执行；日志不是实时完整事务记录 |
+| `package.json` | Electron 28、serialport 13、xterm.js 6、iconv-lite、node-pty | A 的 CLI/MCP 只用 Node 内置模块，不带桌面/串口原生依赖 |
+| `src/serial/serial-session-service.js` / `SerialSessionService` | 持有分组会话、连接/取消/清理、端口 claim 和 SerialControl | 核心不依赖 Electron/mainWindow/IPC；唯一物理端口持有者 |
+| 同上 / RX 回调 | 校验连接代次，统一 receivedAt、history.push、decoder.push 和本地 onData | 解码与显示前建立原始来源；空/过期 RX 不分配记录 |
+| `src/serial/serial-history.js` / `SerialHistory` | BigInt 序号/偏移、有界 raw/text、来源回执与游标 | 与显示桶、日志文件及插件恢复缓冲分别限额 |
+| `src/serial/serial-control.js` / `SerialControl` | 唯一发送队列、控制代次、TTL 租约与接管 | 全部本地/远程发送共用；端口 claim 与控制租约分开 |
+| `src/remote/operation-service.js` / `OperationService` | 有界操作、字面量等待、请求去重、结果查询/取消 | 操作快照不是独立审计 journal，不保证跨实例恢复 |
+| `main.js` / `serialService`、`queueSerialOutput` | 注入端口工厂，适配原始文件日志、吞吐历史、显示批处理及 IPC | 消费核心提供的时间/来源；不在显示队列重复编号或解码 |
+| `src/serial/serial-port-claims.js`、`serial-codec.js` | 分组端口互斥及 Text/Hex/编码/换行校验 | 继续复用现有逻辑，不另开端口或第二套发送编码 |
+| `src/log-codecs/decoder-source.js` | 本地来源映射、精确范围、run 轮换及进程退出等待 | 稳定网络投影、有界 logs 历史/脱敏仍待实现 |
+| `src/remote/api-server.js`、`electron-service.js`、`panel.js` | 回环 HTTP、认证/组授权、safeStorage 和 GUI 开关/接管 | 默认关闭；不提供 manage、脚本/Shell 或任意 IPC |
+| `src/remote/api-client.js`、`target-config.js`、`mcp-*.js`、`cli/st.js` | A 的目标配置、身份核对、CLI 和本地 stdio | 不管理 SSH，不自动选会话或重放未知变更 |
+| `renderer.js` / `sendSerialRequest`、`serial-output-bytes` | 统一发送入口及既有显示/图表管线 | 远程历史不依赖焦点/活动页；高权限 renderer 不向网络开放 |
 
-上述为最初调研证据；当前已有src/remote/ HTTP API与本地stdio MCP实现。本文不把分组配置、过滤标签和Shell标签直接开放到网络，未来接口仍以实际能力声明区分。
+当前 renderer 仍使用 nodeIntegration=true、contextIsolation=false。网络只暴露允许列表 API；分组配置、过滤标签和 Shell 标签不直接开放。
 
 ## 3. 部署与运行边界
 
 ### 3.1 首版决策：SSH 安全通道 + HTTP API
 
-首版确定采用 SSH 本地端口转发，不要求在 B 的网络接口上开放应用 API。A 上的 CLI 和 stdio MCP 适配器经本机端口访问 B 的 HTTP API；读取使用有界长轮询，操作采用 POST 接受与 operation 查询。
+首版采用 SSH 端口转发，不要求在 B 的网络接口上开放应用 API。优先使用 A→B 的本地转发；若只有 B 可主动连接 A，也支持用户管理的反向转发，见[使用说明](REMOTE_AGENT_USAGE.md#2-a建立-ssh-隧道)。两者均由 A 的 CLI/MCP 访问 A 的回环端口；读取使用有界长轮询，操作采用 POST 接受与 operation 查询。
 
 选择依据：
 
@@ -62,7 +63,7 @@ SSH 与 WebSocket 不是同层替代关系：SSH 负责连接的安全传输，H
 | 输出读取 | HTTP 长轮询 + cursor | 有持续推送需求时增加 SSE/WebSocket，仍需游标补读 |
 | Agent 工具接入 | A 上本地 stdio MCP | 客户端有需求时增加远程 Streamable HTTP MCP |
 
-部署前提是 A 可访问 B 的 SSH 服务，B 的 GUI/API 处于运行状态。SSH 服务不可达、B 休眠、NAT 无入站路径等问题不会因端口转发自动解决；首版不内置公网中继或自动配置网络。Windows 上的 SSH 服务安装、账号与防火墙配置由部署者完成。
+本节本地转发图要求 A 可访问 B 的 SSH 服务，且 B GUI/API 正在运行。反向转发则要求 B 可访问 A 的 SSH 服务并获准建立回环转发。SSH 不可达、主机休眠和 NAT 路径不会自动解决；应用不内置公网中继。SSH 服务、账号与防火墙由部署者配置。
 
 ### 3.2 逻辑结构
 
@@ -178,7 +179,7 @@ sequenceDiagram
     Client->>API: POST exchange（sessionId、leaseId、requestId）
     API->>Service: 校验权限、会话、租约与去重键
     Service->>Service: 分配 operation，记录 startCursor<br/>安装等待器，准备写入
-    API-->>Client: 202 accepted + operationId
+    API-->>Client: HTTP 200 + state=accepted + operationId
     Service->>Device: 提交串口字节
     Device-->>Service: RX 分块（可早于写入回调）
     Service->>Service: 保存原始历史并跨包匹配<br/>独立记录 writeStage
@@ -200,17 +201,17 @@ flowchart TD
     Lost["隧道或 HTTP 连接中断"] --> Freeze["A 停止新的变更<br/>保存实例、会话、cursor 与请求标识"]
     Freeze --> Reconnect["恢复 SSH 隧道<br/>重新认证并请求 capabilities"]
     Reconnect --> SameInstance{"serverInstanceId 相同？"}
-    SameInstance -->|"否"| Unknown["历史与去重状态已变化<br/>将未确认执行标记为未知，禁止自动重放"]
+    SameInstance -->|"否"| Unknown["旧游标与操作入口失效<br/>未确认执行保持未知，禁止自动重放"]
     SameInstance -->|"是"| SameSession{"原 sessionId 仍有效？"}
     SameSession -->|"否"| Changed["原连接已结束<br/>禁止新写入、租约与等待"]
-    Changed --> Tail["授权与保留期内查询已有 operation<br/>补读旧历史及最终 drain，过期则报告未知或缺口"]
+    Changed --> Tail["授权与保留期内查询已有 operation<br/>补读旧 raw/text，过期则报告未知或缺口"]
     Tail --> AttachNew["重新选择新会话<br/>旧请求、租约与 cursor 不迁移"]
     SameSession -->|"是"| Identify{"已持有 operationId？"}
     Identify -->|"是"| Query["查询原 operation"]
-    Identify -->|"否"| Retained{"能确认原记录仍在去重保留期内？"}
-    Retained -->|"否或无法确认"| Unknown
-    Retained -->|"是"| Dedup["以相同 key 和载荷重试<br/>取得原 operation，不再次写入"]
-    Dedup --> Query
+    Identify -->|"否"| Find["GET requests/原requestId<br/>只读查找保留操作"]
+    Find --> Found{"找到原 operation？"}
+    Found -->|"否"| Unknown
+    Found -->|"是"| Query
     Query --> Result{"结果仍可查询？"}
     Result -->|"否"| Unknown
     Result -->|"是"| Resume["读取结果并用原 cursor 补读"]
@@ -221,7 +222,7 @@ flowchart TD
     Lease --> Continue["后续新操作使用新的 requestId"]
 ```
 
-图中的同键重试只适用于服务实例未变且客户端能确认原记录尚在保留期内的情况；否则即便同键也不能排除缓存已失效造成重复发送。只读断线不涉及 operation 查询，可在核对实例/会话后直接用 cursor 补读。
+当前 CLI/MCP 不自动重试 POST，丢失回执时按原 requestId 只读查找。找到后查询原 operation；RESULT_EXPIRED/查不到不能证明未执行，禁止换 ID 或重发原载荷。只读断线可在人工恢复隧道、核对实例/会话后用保留 cursor 补读；follow 本身不自动重连。
 
 ### 3.7 生命周期规则
 
@@ -229,6 +230,7 @@ flowchart TD
 - API 客户端断开不关闭物理串口；Agent 附着不会重新打开设备。
 - API 禁用时拒绝新请求、撤销租约、取消未提交操作；已经提交的串口字节不可撤回。
 - 串口断开使该连接的所有租约失效，等待器结束；重连创建新 sessionId，不自动把旧操作迁移过去。
+- 仅停用/重启 API 不重建仍连接的物理 sessionId，也不清除原始采集；会更换 serverInstanceId、清空网络游标并失去旧 operation 查询入口。完整应用退出/崩溃则丢失内存历史。
 - 独立后台服务阶段必须迁移唯一端口所有权，不能让 GUI 和后台分别打开同一端口。
 
 ## 4. 领域模型与不变量
@@ -237,12 +239,12 @@ flowchart TD
 | --- | --- |
 | `target` | A 的本地服务别名，绑定 endpoint、凭据引用及预期 serviceId；不是 B 的设备或权限标识 |
 | `serviceId` | B 服务配置持久保存的随机标识，普通重启不变；用于目标核对，不替代 SSH/API 认证 |
-| `deviceAlias` | 用户配置的稳定别名，例如 board-a；映射至允许访问的设备，不默认允许枚举结果中的所有设备 |
+| `deviceAlias`（后续） | 预期的稳定设备映射；当前未实现，现有授权以 groupId 为范围，串口由 GUI 打开 |
 | `groupId` | GUI 串口分组标识，不是权限凭据 |
-| `serverInstanceId` | 每次服务启动产生的新随机 ID，用于识别内存历史和去重状态已丢失 |
-| `sessionId` | 每次物理连接成功生成的新随机 ID，绑定 serverInstanceId 和 groupId；不直接暴露可重置的内部计数器 |
-| `cursor` | 不透明读取位置，绑定实例、会话、视图及该视图配置；raw 不绑定日志 codec，text 绑定字符编码，logs 扩展绑定 projectionId/投影策略版本；客户端只能保存和回传 |
-| `leaseId` | 某个已认证主体对某会话的临时写控制权，不能跨会话使用 |
+| `serverInstanceId` | 每次 API 启动生成的新随机 ID；界定网络游标、租约 owner、去重及操作入口，不代表物理连接必然重建 |
+| `sessionId` | 每次物理连接创建的不透明 ID，关联 groupId；仅 API 重启可保持，串口重连必换；与 GUI 数值连接代次分开 |
+| `cursor` | 不透明检查点，绑定当前 API 实例、会话、raw/text 视图及编码；logs 的 projectionId/策略绑定属于后续扩展 |
+| `leaseId` | 已认证主体对某会话的临时控制权，不能跨会话使用；发送还需独立 write 授权 |
 | `requestId` | 客户端生成的变更请求去重键，作用域为认证主体 + 服务实例；不同载荷复用同一键报冲突 |
 | `operationId` | 服务端接受的写入/等待操作，支持查询最终结果和取消等待 |
 | `projectionId` / `runId` | 可选日志解码扩展：前者标识固定配置的日志投影，后者标识适配器运行；均不替代物理连接 sessionId |
@@ -264,17 +266,17 @@ CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 targ
 - A 为不同 B 维护独立 SSH 本地转发端口和凭据引用。首次登记由人核对 SSH 主机与 serviceId，之后身份不符即停止，不自动重新信任。
 - serviceId 随 B 服务配置保存，配置重置/克隆需明确处理身份；serverInstanceId 仍每次启动变化。持久标识不等于加密身份凭据。
 - API 每个响应 meta 带 serviceId 与 serverInstanceId；CLI/MCP 核对实际来源并附加本地 target。禁止携带认证跨地址重定向。
-- 会话、游标、租约、操作结果的客户端缓存绑定 target、serviceId、实例与适用会话；编辑 endpoint/身份/凭据绑定后立即使缓存失效。
-- 临时 endpoint 与 target 配置互斥，不能继承其他目标凭据；也需核对预期服务身份。
-- 首版每个 MCP 进程固定一个 target；多个 B 配置多个 MCP 服务项，不在工具调用接收任意 URL。不做网络自动发现。
+- 会话、游标、租约、操作结果须按 target、serviceId、实例与适用会话理解，不能跨目标复用。进程启动读取配置；编辑 endpoint/身份/凭据后重新启动，不迁移旧状态。
+- 当前只支持 `targets.json` 的 `tokenEnv` 凭据引用，没有临时 endpoint 模式或 target 增删命令；这些属于后续便利功能。
+- 每个 MCP 进程必须显式固定一个 target，即使配置了 defaultTarget；多个 B 配置多个 MCP 项，工具不接收任意 URL，不自动发现服务。
 
-拟议配置、命令与跨目标验收见 [开发计划第 3 节](REMOTE_AGENT_IMPLEMENTATION_PLAN.md#3-多目标与身份模型)。
+当前配置、命令与跨目标验收见 [开发计划第 3 节](REMOTE_AGENT_IMPLEMENTATION_PLAN.md#3-多目标与身份模型)。
 
 ## 5. 数据历史与读取语义
 
 ### 5.1 原始数据优先
 
-每会话维护有界 RX 原始字节历史；TX 尝试、写入阶段和控制变化另写事件/审计记录。原始 RX 不包含软件发送回显、时间戳前缀、行号、过滤结果或 GUI 颜色；硬件自身回显仍然是 RX。
+每会话维护有界 RX 原始字节历史。当前 TX 长度/摘要、写入阶段及响应证据保留在 operation 快照中，控制变化通过本地回调/GUI 可观察；独立事件审计存储/查询尚未实现。原始 RX 不包含软件发送回显、时间戳前缀、行号、过滤结果或 GUI 颜色；硬件自身回显仍属于 RX。
 
 原始数据记录采用会话内递增的 `seq`，并带 `receivedAt`、`byteOffset` 和 `byteLength`；seq 和绝对 byteOffset 对外为 JSON 十进制字符串，receivedAt 为主机接收时刻的 Unix 毫秒安全整数。串口 data 回调的分块不是协议帧，不作为命令响应边界。超时与租约使用服务端单调时钟计时。此来源模型与日志解码共用，详见 `SERIAL_DATA_CONTRACT.md`。
 
@@ -295,32 +297,36 @@ CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 targ
 - `start=earliest`：从仍保留的最早数据开始，适合首次附着查看启动日志。
 - `cursor=...`：从已有位置继续；与 start 互斥。
 - 空读取到达 timeoutMs 返回 HTTP 200 和空结果；这不同于 waitFor 匹配超时。
-- 实例/会话身份不匹配的游标返回 CURSOR_INVALID 或 STALE_SESSION，不静默切换。已断开连接的保留历史可在同一实例、授权有效及保留期内按原 sessionId/cursor 只读补读，写操作和新等待器仍拒绝；可选日志扩展允许旧解码器限时 drain 产生最终事件。新连接始终使用新 sessionId。
+- 错误/失效或会话/视图/编码不匹配的检查点返回 CURSOR_INVALID；API 每次启动清空旧检查点。已断开的保留历史可在授权有效及预算内按原 sessionId/cursor 补读，旧连接不能新建写入/租约/等待器。可选 logs 的最终 drain 读取仍是未来能力，新物理连接始终换 sessionId。
 - 数据已被覆盖返回 HISTORY_GAP 和最早可用游标；客户端明确选择恢复，不自动忽略缺口。
 - 每页上限不足时返回 `truncated=true` 和 nextCursor，不吞掉尚未返回的字节。
 - 清空 GUI 不清空远程历史；首版没有远程删除历史接口。日志文件轮转与内存历史分开管理。
 
-拟议默认限额（实施后按实测调整，不代表现有配置）：
+当前实现默认值及硬上限（由 capabilities 返回实际限额，后续可按实测调整）：
 
 | 项目 | 默认/上限 |
 | --- | --- |
-| 原始 RX 保留 | 每会话 8 MiB，服务总计 64 MiB；按预算淘汰最旧数据并可报告缺口 |
-| 单次读取 | 默认 16 KiB，最大 64 KiB 原始字节；文本按完整编码边界分页 |
-| 长轮询 | 最大 25 秒 |
-| 变更载荷 | 最大 64 KiB；在现有 codec 1 MiB 内部上限前另做 API 限制 |
-| exchange/waitFor | 最大 60 秒；默认响应收集上限 64 KiB |
-| 写租约 | 默认 30 秒，最大 120 秒，可续租 |
-| operation/去重记录 | 终态后保留 10 分钟，总计最多 1000 项；活跃操作不提前淘汰，满载时拒绝新操作 |
+| 原始 RX 保留 | 每会话 8 MiB、32,768 条记录；全服务 64 MiB、64 个保留会话，受先到预算淘汰 |
+| 结束会话 | 最长保留 10 分钟，可因容量更早淘汰；内存历史不保证断电留存 |
+| 单次读取 | 默认 16 KiB、最大 64 KiB 输入，最多 256 个来源片段；text 保留未完成字符 |
+| 长轮询与请求 | 最长 25 秒；最多 32 个等待读取/HTTP 并发，服务速率 100 请求/秒 |
+| 游标检查点 | 全服务最多 256 个，每个创建后最长 10 分钟，可因容量更早淘汰；失效报 CURSOR_INVALID |
+| 变更 JSON / TX | 租约/取消体 4 KiB，操作体 512 KiB；解码后 TX 最大 64 KiB |
+| exchange/wait-for | 默认 5 秒、最大 60 秒；字面量条件最多 4,096 字节，响应默认/最大 64 KiB |
+| 写租约 | 默认 30 秒，允许 1–120 秒，续租仍须有效控制权 |
+| operation/去重 | 单会话 1 个、全局最多 32 个活跃操作；最多 1000 个保留操作、8 MiB 总响应预留；终态后保留 10 分钟，满载拒绝 |
+| 租约/取消回执 | 最多 1000 项，保留 10 分钟；与 operation 记录分别限额 |
+| 物理发送队列 | 最多 128 个待结算写、1 MiB 队列字节；未结算写不因操作取消而释放 |
 
-记录数量、文本投影、等待器、单主体请求频率和 HTTP body 同时设预算；不能只限制原始字节后让小记录元数据无限增长。能力端点返回实际值。历史缺口影响活跃匹配时结束为 HISTORY_GAP，不能声称匹配完整。
+这些预算分别约束字节、短记录元数据、等待器、HTTP body 与结果，不能只看 raw 字节上限。活跃匹配遇到历史缺口则终止并报告 HISTORY_GAP，不声称匹配完整。
 
 ### 5.3 与日志解码共享的读取层
 
-原始接收、范围/时间映射和投影事件由共享服务生成，不从 renderer/终端屏幕采集，也不按每个读者重复启动解码器。插件的 committed 只表示 run 内已接收输出的输入前缀，不是 API cursor。日志投影切换不改变物理 session，不使 raw cursor 失效；logs 读者显式选择新 projectionId。原始历史、插件恢复缓冲、投影历史及网络结果分别限额，慢客户端不阻塞真实串口。完整共用契约与载荷示例见 `SERIAL_DATA_CONTRACT.md`。
+当前原始接收与范围/时间索引由 SerialSessionService/SerialHistory 生成，本地 DecoderSource 接收同一来源回执；不会从 renderer/屏幕取历史。插件 committed 是 run 内提交前缀，不是 API cursor。稳定投影事件、独立投影历史及网络发布/脱敏仍是 S7B 目标；不得据本地事件存在推断 logs 可读。日志配置切换不改变物理 session 或 raw cursor。完整共用契约见 `SERIAL_DATA_CONTRACT.md`。
 
 ## 6. 写权限、人工接管与自动发送
 
-物理端口 claim 管理“哪个分组占用端口”；lease 管理“哪个主体有权向该连接写入”。读权限、写权限、连接管理权限独立。
+物理端口 claim 管理“哪个分组占用端口”；lease 管理“哪个主体控制该连接”。读取、申请控制和实际发送分别授权，manage 尚未实现。
 
 控制状态：`local`、`remote(principal, leaseId, expiresAt)`。每次租约签发递增 fencing generation，入队和提交前校验，过期后旧令牌不可恢复使用。
 
@@ -336,22 +342,22 @@ CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 targ
 
 租约不是设备协议事务锁：它只能保证本应用的发送顺序，无法阻止设备异步输出或外部硬件行为。
 
-## 7. HTTP API v1 契约草案
+## 7. HTTP API v1 当前契约与后续扩展
 
-使用 UTF-8 JSON，路径以 `/api/v1` 开头。除最小存活信息外全部鉴权；不返回本机用户目录、Shell 环境和全量应用配置。变更通过 POST 显式表达，不使用 GET 触发设备动作。
+使用 UTF-8 JSON，路径以 `/api/v1` 开头，当前所有路由均需 bearer 鉴权；不返回用户目录、Shell 环境或全量应用配置。POST 显式表达变更，GET 不触发设备动作。表中标明“后续”的路由/视图尚未实现，不能据设计表调用。
 
 | 方法与路径 | 权限 | 行为 |
 | --- | --- | --- |
 | GET `/capabilities` | read | serviceId、实例、API 版本、实际限额、支持的编码/条件/功能 |
-| GET `/ports` | read | 仅列授权端口及可用识别信息，不同平台字段可缺省 |
-| GET `/sessions` | read | 授权范围内的连接、别名、分组和控制状态 |
-| GET `/sessions/{id}` | read | 单会话状态；查看此接口即为附着，不重新打开端口 |
-| POST `/sessions` | manage | 按允许的 deviceAlias 和显式串口参数打开，返回 operationId |
-| POST `/sessions/{id}/close` | manage + lease | 关闭指定连接，返回 operationId；无自动重连 |
-| GET `/sessions/{id}/output` | read；logs 另需本地发布许可 | 游标读取，基础 query 指定 raw/text、start/cursor/maxBytes/timeoutMs；可选 logs 指定 projectionId/maxEvents/maxResultBytes |
-| POST `/sessions/{id}/leases` | write | 申请远程写租约，立即成功或明确冲突 |
-| POST `/leases/{id}/renew` | write | 仅签发给当前主体的有效租约可续租 |
-| POST `/leases/{id}/release` | write | 释放租约；不关闭连接 |
+| GET `/ports`（后续） | 未来 manage/read 策略待定 | 当前没有端口枚举路由 |
+| GET `/sessions` | read | 授权组内的物理连接/保留历史、端口路径、分组和控制状态 |
+| GET `/sessions/{id}` | read | 单会话状态；查看相当于附着，不重新打开端口 |
+| POST `/sessions`（后续） | manage | 未来按授权设备映射打开；当前仅 GUI 建连 |
+| POST `/sessions/{id}/close`（后续） | manage + control | 未来关闭指定连接；当前未开放 |
+| GET `/sessions/{id}/output` | read | 当前 raw/text，query 为 view/start/cursor/encoding/maxBytes/timeoutMs；logs 及其投影/事件预算属于后续 |
+| POST `/sessions/{id}/leases` | control | 申请远程控制租约，立即成功或冲突；不自动获得发送权限 |
+| POST `/leases/{id}/renew` | control | 只续期当前主体的有效租约 |
+| POST `/leases/{id}/release` | control | 释放租约，不关闭连接 |
 | POST `/sessions/{id}/write` | write + lease | 只写入，不推断设备响应，返回 operationId |
 | POST `/sessions/{id}/wait-for` | read | 从明确游标观察匹配，返回 operationId |
 | POST `/sessions/{id}/exchange` | write + lease | 先注册等待器，再发送并等待匹配，返回 operationId |
@@ -361,7 +367,7 @@ CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 targ
 
 所有变更带 Idempotency-Key、X-Service-Id、X-Server-Instance-Id，服务端在执行前核对。租约/取消 JSON 最大4096字节，操作 JSON 最大512KiB，TX解码后最大64KiB。leaseId 位于请求体。租约与取消成功回执保留10分钟/最多1000项；操作另保留10分钟/最多1000项及8MiB响应预算。满载拒绝，不提前淘汰保证期操作；同键异动作/载荷冲突。当前共享令牌下所有授权客户端可查/取消原操作。
 
-统一结果示例：
+当前成功提交与查询均返回 HTTP 200；是否仅被接受由 data.state 表示。统一封装示例（具体字段随操作结果）：
 
 ```json
 {
@@ -436,13 +442,13 @@ exchange 在每会话的串行执行上下文内：
 
 `write_callback` 代表写回调完成；`drained` 代表本地发送排空，均不代表远端协议执行成功。发送报错、写后断连和进程退出可能造成部分/全部字节已经送出。标记 indeterminate 或在失败对象内标记 executionUnknown=true，不伪造 bytesWritten=0。
 
-取消请求的语义是停止未提交工作与等待；独立的 Ctrl+C 必须作为显式字节发送、重新校验控制权，并被审计。不能承诺取消后设备没有副作用。
+取消只停止未提交工作与等待，不能承诺设备没有副作用。若确需设备 Ctrl+C，须另发显式字节并重新校验发送/控制权限；其证据遵循普通写操作，独立审计能力仍待实现。
 
 ### 8.1 去重与恢复
 
 服务按主体 + serverInstanceId + requestId 保存规范化请求摘要和 operationId。同键同载荷返回原 operation，不再次写入；同键不同载荷返回 IDEMPOTENCY_CONFLICT。摘要包含目标会话、动作和有效载荷，不以请求 JSON 字段顺序判断差异。
 
-保留期内，POST 返回丢失可用相同 key/载荷重试并获取原 operation。接收新的连接、租约或载荷必须使用新的 requestId。客户端先查 capabilities 确认实例未变化。
+B 在同一实例且记录仍保留时支持相同 key/规范化载荷返回原 operation；记录消失后不能再依赖此保证。当前客户端在 POST 回执丢失后先核对实例，以 GET requests/{requestId} 查询原记录，不自动 POST 重发。新动作使用新的 requestId；未知旧动作不得换 ID 重放。
 
 去重是单进程有界保证，不是设备 exactly-once。实例变化或结果过期后，返回/呈现执行结果未知，禁止客户端自动重放。首版不引入持久化事务数据库；如未来需要跨进程恢复，必须另设计写前记录、崩溃恢复和设备协议确认。
 
@@ -452,30 +458,31 @@ exchange 在每会话的串行执行上下文内：
 
 ## 9. CLI 设计
 
-暂用命令名 `st`，发布前核对可执行名冲突。客户端独立打包，使用普通 Node HTTP 客户端；不在 A 安装串口原生依赖。API schema 是唯一契约来源，CLI 和 MCP 共享客户端、参数校验及结果类型。
+当前入口 `cli/st.js`，便携包提供 st/st.cmd 启动器；如需正式发行仍应核对命名冲突。CLI/MCP 共用 ApiClient、参数边界和结果封装。ApiClient 核对响应的 serviceId/serverInstanceId、拒绝重定向，支持超时/取消，响应上限 2 MiB；未对每种响应执行完整 JSON Schema 校验。
 
-命令结构示意（需--config/--target及操作所需--instance，详见使用说明）；便携tar.gz由scripts/package-cli.js生成，带st/st.cmd启动器，无npm install，需要服务器已有Node>=22.12，不是原生免运行时安装包：
+当前命令示例；便携 tar.gz 由 scripts/package-cli.js 生成，无 npm install，要求已有 Node >=22.12。ID 均为占位值，实际用法见使用说明：
 
 ```sh
-st capabilities --json
-st sessions list --json
-st output read --session sess-42 --start earliest --view text --encoding utf8 --json
-st output follow --session sess-42 --cursor CURSOR --format ndjson
-st control acquire --session sess-42 --ttl-ms 30000 --json
-st exchange --session sess-42 --lease LEASE --request-id req-123 --text AT --encoding utf8 --newline crlf --expect-text OK --timeout-ms 3000 --json
-st operation get --id op-7 --json
-st control release --lease LEASE --json
+st --config targets.json --target lab-a check --json
+st --config targets.json --target lab-a sessions list --json
+st --config targets.json --target lab-a output read --session sess-42 --start earliest --view text --encoding utf8 --json
+st --config targets.json --target lab-a output follow --session sess-42 --cursor TEXT_CURSOR --view text --encoding utf8 --format ndjson
+st --config targets.json --target lab-a control acquire --session sess-42 --instance srv-9 --request-id acquire-001 --ttl-ms 30000 --json
+st --config targets.json --target lab-a exchange --session sess-42 --instance srv-9 --lease LEASE --request-id exchange-001 --text AT --newline crlf --expect-text OK --timeout-ms 3000 --wait --json
+st --config targets.json --target lab-a operation get --instance srv-9 --id op-7 --json
+st --config targets.json --target lab-a operation find --instance srv-9 --request-id exchange-001 --json
+st --config targets.json --target lab-a control release --instance srv-9 --lease LEASE --request-id release-001 --json
 ```
 
 行为约定：
 
 - 当前 endpoint 来自显式 target 配置，令牌来自各目标 tokenEnv。没有临时 --endpoint；不在命令行参数放令牌。
-- `--json` 的 stdout 恰好一个 JSON 对象；诊断写 stderr。follow 显式用 NDJSON，每行一个事件；不输出 ANSI，不把串口控制字符直接送到宿主终端。
-- 交互展示模式转义危险终端控制序列；raw 导出显式写文件或 Base64。
-- 退出码：0 成功；2 参数错误；3 鉴权/权限；4 连接/会话/租约冲突；5 等待超时；6 网络不可达或执行结果不确定；7 设备/服务执行失败。JSON error.code 是精确依据。
-- 提交加 --wait 时立即续租到30秒，之后每10秒续租，每500ms查询；独立 acquire 不后台续租。不加 --wait 仅返回操作。
-- 变更超时先查询 operation；不得自动换 requestId 重发。只读重试可有界退避，HISTORY_GAP 必须交给调用者处理。
-- Ctrl+C 尽力取消已知 operation；当前租约由调用者显式提供，不隐式释放，须主动release或等待TTL。绝不自动发送0x03。
+- 有限命令成功时 stdout 为单个 JSON 对象；错误/诊断写 stderr，失败不保证 stdout 有结果。follow 必须 NDJSON，每页一个封装，不执行设备 ANSI 控制字符。
+- raw 以 Base64 返回，没有另设交互终端或文件导出模式；需要保存时由调用者显式重定向结果。
+- 退出码：0 请求/查询成功；2 参数/配置；3 鉴权/权限；4 服务身份、实例、游标或历史缺口；5 等待超时；6 网络/未知执行；7 其他 API/操作失败；130 用户取消。租约/BUSY 等其他 API 错误通常归 7，精确原因看 error.code。查询到失败终态仍可返回 0，提交加 --wait 则按终态报错并保留 details.operation。
+- 提交加 --wait 时立即续租至 30 秒，此后每 10 秒续租，每 500ms 查询；独立 acquire 不后台续租。不加 --wait 只返回已接受操作。
+- 当前没有自动重试/重连，包括只读 follow。失败后保存 operationId/requestId，先核对身份/实例再查询原结果；HISTORY_GAP 由调用者决定新起点。
+- Ctrl+C 尽力取消已知 operation，不释放调用者显式提供的租约，需主动 release 或等 TTL；不自动发送 0x03。
 
 ## 10. MCP 适配器
 
@@ -511,9 +518,9 @@ A 的 Agent 客户端启动适配器，适配器连接已经建立的 API 隧道
 | `serial_exchange` | 发送并等待 | 推荐交互入口，显式 requestId 和 leaseId |
 | `serial_get_operation` / `serial_find_operation` / `serial_cancel_operation` | 查询/按requestId恢复/取消 | 取消不撤销设备执行；记录消失不代表未执行 |
 
-连接管理工具 `serial_list_ports/open/close` 仅在 manage 授权和功能开启时暴露；普通工作流优先附着现有会话。readOnly 工具与变更工具设置相符的提示注解，但注解不承担权限检查。
+连接管理工具 serial_list_ports/open/close 尚未实现；当前始终附着 GUI 已打开的会话。已实现工具按启动时 capabilities/control/write 授权固定列表，B 仍逐组检查；提示注解不承担权限校验。
 
-inputSchema 限定枚举、长度、必填字段和 additionalProperties；outputSchema 定义统一结构。结果放 structuredContent，并为兼容客户端提供序列化 JSON 文本块；业务失败用工具结果 isError 和稳定 code，协议级格式错误按 SDK/协议处理。
+inputSchema 限定枚举、长度、必填字段和 additionalProperties；outputSchema 定义统一结构。结果同时放 structuredContent 和序列化 JSON 文本块；业务失败用 isError 和稳定 code，协议格式错误按当前 JSON-RPC/MCP 实现处理，未依赖 SDK。
 
 当前实现：提交默认立即返回operationId；wait=true复用CLI轮询/续租（客户端默认等待预算65秒，网络调用另有超时）。短预算客户端应异步提交再查询。取消通知映射HTTP取消及已知operation cancel；响应前取消按原requestId只读恢复后尽力取消，不重放。正常退出停止续租并尽力释放本适配器已取得的租约，强杀/未知回执/网络中断依赖TTL。工具列表固定启动时授权，逐组权限仍由B校验；实例变化报错，需人工核对并重启适配器。
 
@@ -530,18 +537,18 @@ inputSchema 限定枚举、长度、必填字段和 additionalProperties；outpu
 ## 11. 安全、可观察性和 GUI
 
 - 首版仅允许回环监听；不在 UI 提供一键公网监听。HTTP 明文仅用于本机/SSH 隧道端点。VPN/局域网直连阶段需 TLS、ACL、防火墙和单独部署说明。
-- 令牌按设备及 read/write/manage 分权，可撤销；保存方式实现前结合 Electron/操作系统凭据能力确定，不进入可同步的普通配置和导出文件。
-- 校验 Host；拒绝不允许的 Origin；无 Origin 的 CLI 请求仍必须鉴权。默认不开放跨域浏览器访问，CORS 不能代替认证。
-- 限制 body、并发、等待器、结果缓存和请求频率；拒绝任意文件路径、Shell、JS、renderer IPC 方法和批量读取全量配置。
-- deviceAlias 使用用户授权的精确映射；USB VID/PID/serialNumber 可帮助识别但并非总存在或唯一，重插识别不明时不得自动绑定其他设备。
-- 审计主体、设备、会话、requestId、operationId、控制权变化、写入阶段和错误。令牌/lease 秘密不写日志；载荷默认只记长度及摘要，完整 TX/RX 留存另由用户启用，避免泄露设备密码。
-- 审计与普通日志均有界；首版不承诺断电后完整事务审计。进程重启必须显式失去去重/历史保证。
-- GUI 显示 API 开关、监听地址、授权设备、只读/可控制模式、当前控制者和剩余租约；收回控制按钮始终可见，操作结果不靠焦点定位。
+- 当前 B 只有一个共享令牌，其所有持有者属于同一主体；按 groupId 分别配置 read、controlGroups 和 writeGroups，write 必须是 control/read 子集，默认不启用。没有多主体 ACL 或 manage。
+- B 以 safeStorage 加密保存身份文件；加密不可用/basic_text 时拒绝启用。停用后可替换令牌，无法单独撤销一个客户端。A 只从各 target 的 tokenEnv 取令牌，普通配置/导出不保存令牌。
+- 校验 Host，拒绝所有带 Origin 的请求；无 Origin 的 CLI 仍须认证。默认不开放跨域浏览器访问，CORS 不能替代认证。
+- body、并发、等待器、缓存及速率均有界，拒绝任意文件路径、Shell、JS、renderer IPC 方法及全量配置读取。稳定 deviceAlias/USB 映射属于未来 manage，当前不自动换绑设备。
+- 当前 operation 保留会话、requestId、operationId、TX 长度/摘要和写入/响应证据；控制变化通过回调/GUI 可观察。独立审计 journal、存储及查询尚未实现，是 S6 剩余代码任务。审计目标仍是覆盖主体/控制/错误且不写令牌等秘密，完整 TX/RX 留存需用户另行启用。
+- 现有历史、操作及回执只在有界内存，不承诺断电事务恢复。仅 API 重启使游标/操作入口失效；物理连接及 raw 采集可持续，应用进程退出才丢失全部内存状态。
+- GUI 的 Remote Agent 面板显示开关、回环地址、授权、控制者标签与剩余租约，并提供收回控制/恢复自动任务；需打开面板操作，不宣称收回按钮在所有页面始终可见。
 - 首版不改造 Electron 全面安全架构，但网络数据不能通过 innerHTML、脚本注入或任意 IPC 进入现有高权限 renderer。
 
 本地用户导入/执行解码脚本的许可与网络 read/write/manage 分开。仅当 B 明确允许该设备/投影向远程发布时开放 logs；默认不返回 ELF 绝对路径、启动参数、完整描述文件或插件 stderr。不新增远程脚本安装、ELF 上传下载、任意路径读取或切换全局 codec 的权限，具体边界见 `SERIAL_DATA_CONTRACT.md`。
 
-## 12. 建议模块边界
+## 12. 当前模块边界
 
 当前连接、原始RX分发、历史、发送仲裁和远程适配的模块边界如下；核心已从main提取，本地显示/日志由main适配，稳定网络日志投影仍待后续。详细任务与复用范围见开发计划S2、S7B。
 
@@ -552,7 +559,7 @@ src/serial/serial-control.js           唯一发送队列、TTL租约、fencing�
 src/remote/operation-service.js        去重、等待器、操作状态与取消
 src/log-codecs/                       本地解码宿主与资源绑定，已接来源回执；网络投影待实现
 src/remote/api-server.js              HTTP路由、认证、边界校验和限额
-src/remote/api-contract.js            API schema、错误码和功能描述
+src/remote/api-contract.js            读取参数、共享限额和错误构造，非完整响应schema集合
 src/remote/api-client.js              CLI/MCP共用客户端
 src/remote/mcp-*.js                   A侧本地stdio工具映射和版本协商
 cli/                                 命令解析、JSON/NDJSON展示
@@ -585,7 +592,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 3. 首字节响应早于写回调仍能捕获；设备回显/异步 OK 不被描述为协议完成保证。
 4. 两个 Agent 竞争、同主体并发操作、租约过期/续租、人工接管、旧 fencing 和旧 sessionId 拒绝。
 5. 逐键、粘贴、快捷、周期发送和自动触发全部经过仲裁；归还控制不偷偷恢复自动发送。
-6. POST 响应丢失后同键查询/重试不产生第二次写；同键异载荷冲突；缓存过期和进程重启给出未知状态。
+6. POST 回执丢失后按原 requestId 只读查询；B 保留期内同键去重、异载荷冲突；缓存过期或实例变化保持执行未知，客户端不重发。
 7. 写回调错误、部分写入、drain 超时、匹配超时和取消如实表达，不伪报未发送。
 8. 权限、Origin/Host、载荷大小、无效编码、并发预算和对象越权检查。
 9. CLI stdout/退出码、NDJSON、控制字符转义；MCP stdout 协议洁净、schema、取消和输出预算。
@@ -593,24 +600,22 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 如启用 logs，另验证 GUI/API 载荷一致、一帧多记录与事件分页、raw/text/logs 各自游标和缺口、解码切换/崩溃、断开后 drain、资源路径与属性脱敏，以及只读请求不会启动或变更脚本。不可把已有 API 验收或 Pigweed 样例解码视为这些扩展已通过。
 
-已实现部分执行npm test及本机隔离验证，实际能力/证据见使用说明与计划顶部。本文仍包含未来契约；真实串口、双机SSH和桌面安装包另行记录，不以本机自动化替代。
+已有源码回归基线为 Windows/Node20.16.0 下 960 项通过，模拟 API、子进程、包隔离和 Electron 冒烟分别见使用说明。用户已确认单目标 Linux 反向 SSH 读取 COM8/921600 及持续观测；未记录 Node 版本/时长/吞吐，不代表全部真实串口、故障或平台验收。此次文档核对不新增这些证据。
 
-## 14. 已决策与实施前需确认项
+## 14. 已决策与待完成项
 
-已决策：单一串口所有者；API 为能力基础；CLI/MCP 共享客户端；首版 SSH + 回环 API + stdio MCP；有界历史；租约统一仲裁；异步操作与有界去重；不承诺设备 exactly-once。
+已决策并落地：单一串口所有者、API + 独立 CLI/MCP、用户管理 SSH + 回环 HTTP、有界历史、租约仲裁、异步操作与有界去重；不承诺设备 exactly-once。A 要求 Node >=22.12、提供未捆绑运行时的便携包；MCP 固定 2025-06-18 并用 Node 内置模块；B 使用 safeStorage 和本地授权面板；manage 后置。
 
-不阻塞当前设计、实施前需要落定：
+待完成内容分开跟踪：
 
-- 首批支持的 Agent 客户端、Node runtime 和 MCP SDK/协议版本组合。
-- CLI 可执行名与独立分发方式。
-- 各平台凭据存储方式和 GUI 授权交互。
-- 首批设备类型（AT、嵌入式控制台、二进制），确定默认编码/响应样例；设备特定成功规则不硬编码到通用 API。
-- 真实吞吐测试后调整历史、并发、载荷和结果保留预算。
-- 连接管理是否随首版开放；默认只附着 GUI 已打开的授权会话即可完成主要工作流。
+- **剩余代码**：独立审计事件存储/查询；可选 S7B 网络 logs 发布、独立投影历史/分页及脱敏。多主体 ACL、免运行时 CLI 和远程 manage 按需后置。
+- **实机验收**：两个真实服务路由、错误目标、SSH/设备故障、受控写入/接管与完整 GUI/高吞吐。
+- **Agent/交付验收**：选定实际 MCP 客户端；Node >=22.12、Windows/Linux 目标平台和 B 桌面安装包。
+- **后续调优依据**：真实吞吐和慢读结果；在明确设备/指令上验证响应条件，设备业务成功规则不硬编码到通用 API。
 
 ## 15. 官方资料与适用范围
 
-以下链接在本次调研中直接访问核对。MCP latest 当前重定向为 2026-07-28，固定版本链接便于后续复核；不代表所有 Agent 客户端已实现该版本。
+以下保留前期调研记录的官方资料链接。当时 MCP latest 重定向至 2026-07-28；本次仅核对本地代码/文档，没有重新检查线上 latest。当前适配器固定使用 2025-06-18，不代表与其他版本或全部 Agent 客户端兼容。
 
 - [MCP 2026-07-28 Transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)：stdio 与 Streamable HTTP；具体传输绑定随版本核对。
 - [MCP 2026-07-28 Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)：inputSchema、outputSchema、structuredContent、工具错误和兼容文本结果。

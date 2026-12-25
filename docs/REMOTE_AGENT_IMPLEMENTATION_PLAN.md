@@ -1,16 +1,28 @@
 # 远程 Agent 接入开发计划：SSH + API + CLI/MCP
 
-状态：API/CLI读写、租约、基础可恢复交互、Node便携分发及S7A本地stdio MCP基础实现已具备。用户报告真实反向SSH只读及持续观测通过；S2连接/RX核心边界已提取，生命周期与GUI实机整体验收、MCP实际Agent互通、写入/故障实机验收、原生CLI仍待完成。实际命令见[使用说明](REMOTE_AGENT_USAGE.md)。
+状态核对基线：`b345ae3`（解码进程停止生命周期修复）。API、CLI、租约、可恢复操作和本地 stdio MCP 已实现，S2 连接/RX 核心提取也已提交。用户已通过真实反向 SSH 读取与持续观测；M1 的双真实服务/故障恢复、M2 的实机写控及 M3 的实际 Agent/平台交付尚未整体验收。实际命令见[使用说明](REMOTE_AGENT_USAGE.md)。
 
-### 当前进度
+### 当前进度与证据
 
-- 已实现：SerialHistory、有界raw/text、鉴权回环API、本地启停/分组授权/凭据加密撤销、多目标CLI及身份核对，SerialControl统一发送与OperationService恢复。
-- 本次S2增量：DecoderSource统一跟踪正在停止的解码进程；故障回退后保留退出等待，finish及同组重连不会越过旧进程收尾。优雅close失败后强制停止；停止失败明确拒绝finish/切换，由核心原错误通道报告，不误报completed。物理断开仍立即结束原始历史和租约，其他组独立运行。
-- 自动化：全量960项通过，0失败/取消/跳过。新增14项停止生命周期测试，相关63项通过；覆盖回退/预加载失败/close失败、并发dispose、停止拒绝、切换中已就绪候选的退出等待、同组重连及其他组/旧历史隔离，含真实本地Python JSONL进程close事件。既有RX分发、来源、run轮换、时间/HEX/过滤/日志、MCP及包测试继续通过。本机Windows/Node20.16.0，Node>=22.12与实际Agent客户端尚未在本机验收。
-- 用户实机证据：Linux服务器A经反向SSH认证/核身份并读取B的COM8（921600）实际日志，随后持续观测验证通过。未提供Node版本、时长/吞吐测量；控制/写入及隧道故障未实测。
-- 阶段差异：共享令牌非多主体ACL；S2核心RX分发已独立于显示批处理，GUI/日志适配仍在main。稳定投影事件/网络logs、原生免运行时CLI与整体验收仍待办。不把基础MCP和用户只读观测等同M2/M3整体验收。
-- 下一步：实际Agent客户端stdio互通、受控写入/接管与SSH故障验收；继续S2边界和平台/桌面安装包验证。
-- CLI分发：已交付含MCP的tar.gz、启动器/模板/快速开始/来源及SHA256；纯Node>=22.12，无npm install和Electron，未捆绑Node。本轮仅改B侧解码收尾，无需更新A侧CLI包。
+下文 `[x]` 表示该项实现或指定交付已完成，不表示整个阶段或里程碑通过。自动化、模拟设备、子进程、GUI 冒烟和真实硬件证据分别记录。
+
+| 阶段 | 已实现或交付 | 已有证据 | 尚缺实现或验收 |
+| --- | --- | --- | --- |
+| S1 契约 | raw/text、身份、配置、限额、租约、operation 与恢复规则 | 契约及错误路径自动化 | 实际 MCP 客户端选择与互通验收 |
+| S2 共享核心 | SerialSessionService、唯一端口/发送队列、RX 来源回执、BigInt、run 轮换及故障进程退出等待 | 核心/解码回归，含本地 Python JSONL 子进程 | 完整 GUI、真实高吞吐及慢处理验证；稳定网络投影归 S7B |
+| S3 历史 | 有界 raw/text、字符检查点、长轮询、缺口和旧会话收尾 | 分块、分页、淘汰、多读者及实例隔离测试 | 硬件长时间/慢读资源验收 |
+| S4 只读接入 | 回环 API、safeStorage 凭据、本地开关、多目标 CLI、显式身份检查 | 自动化与隔离 Electron 冒烟；用户单目标真实读取及持续观测通过 | 两个真实服务同时路由、隧道故障后的补读验收 |
+| S5 控制 | 统一发送、独立控制/写授权、租约、接管、自动任务暂停 | 仲裁/权限自动化与模拟设备冒烟 | 真实设备竞争、人工接管、到期及全部发送入口验收 |
+| S6 操作 | write/wait-for/exchange、requestId 查询、取消、写入证据与保守恢复 | 快响应、结果丢失、超时、去重等自动化 | 独立审计事件存储/查询尚未实现；实机写入/故障验收待做 |
+| S7A MCP | 固定 target 的本地 stdio、工具 schema、预算、取消与租约清理 | 官方协议约束检查、模拟 API 和真实子进程测试 | 实际 Agent 客户端互通及完整受控流程 |
+| S7B logs（可选） | 已有本地来源字段和解码生命周期基础 | 本地解码测试，不是网络 logs 证据 | 网络发布、独立投影历史、脱敏和全部 L1 验收 |
+| S8 交付 | 独立 Node CLI/MCP 便携包、校验清单、快速开始/故障说明 | 解包隔离执行及包内容/离线链接测试；两个 CLI 包已交付 | Node >=22.12、目标平台、桌面安装包和真实 Agent 综合验收 |
+
+- 最新已有源码回归：全量 **960 项通过，0 失败/取消/跳过**；最近增量新增 14 项停止生命周期测试，相关 63 项通过。覆盖故障回退、预加载/close 失败、并发 dispose、停止拒绝、候选进程退出等待、同组重连与其他组/旧历史隔离，含真实本地 Python JSONL 进程 close 事件。本次文档核对未重跑全量。
+- 本地回归环境为 Windows/Node20.16.0，不代表已验证要求的 Node >=22.12 或 Linux。大数测试不代表自然累积至偏移上限的硬件运行。
+- 用户实机证据：Linux 服务器 A 经反向 SSH 认证并核对身份，读取 B 的 COM8（921600）实际日志，随后确认持续观测通过。未记录 Node 版本、时长或吞吐量；不扩展为写控、故障或性能验收。
+- 当前共享令牌的所有持有者属于同一授权主体，`controller` 只是显示标签。操作记录已有 TX 长度/摘要和写入阶段，但没有独立审计事件 journal、存储或查询服务。多主体 ACL 仍后置。
+- CLI 包含启动器、模板、文档、`BUILD.json` 与 SHA256；纯 Node、无需 npm install 或 Electron，未捆绑 Node。原只读包与后续 MCP 包同为开发版本 `0.1.2`，须按构建来源/内容校验区分；已交付包保持不变。
 
 ## 1. 目标、范围和文档职责
 
@@ -52,7 +64,7 @@ flowchart TD
     S7B --> L1["L1 单独验收"]
 ```
 
-各阶段完成后记录代码版本、命令、测试结果及未验证项，再推进下一依赖阶段。不预估工期，不在本计划预先勾选完成状态。
+每个实现增量记录代码版本、命令、测试结果及未验证项；允许并行推进后续代码，但不能据此跳过前序里程碑的真实验收门槛。
 
 ## 3. 多目标与身份模型
 
@@ -73,7 +85,7 @@ flowchart LR
 | target | A 本地配置别名，指向 endpoint、凭据引用和预期 serviceId | 只是客户端路由名，重命名不改变服务身份 |
 | SSH 主机密钥 | SSH 层核对 B 主机身份 | 异常需调查，不能自动忽略 |
 | serviceId | B 本地服务配置首次创建时生成并持久保存的随机标识 | 普通重启不变；重置配置/克隆环境需显式处理身份 |
-| serverInstanceId | 服务本次运行身份 | 每次启动变化，原内存历史与去重保证不能沿用 |
+| serverInstanceId | API 本次启动身份 | 每次 API 启动变化；旧游标和网络去重/操作入口失效，仍连接的串口及其 raw 历史不因此重建 |
 | sessionId | 某次物理连接身份 | 重连生成新值，即使端口仍叫 COM3 |
 | leaseId / operationId / cursor | 会话控制、执行和读取状态 | 客户端缓存绑定 target、serviceId、实例及适用会话，不跨目标复用 |
 
@@ -81,7 +93,7 @@ serviceId 是错误路由检查，不能代替加密身份认证。复制 B 的�
 
 ### 3.2 配置与选择规则
 
-以下为拟议配置；凭据引用的实际存储格式在 S1 选择，不在普通 JSON 保存真实令牌：
+当前配置由人手工编辑 `targets.json`，凭据只引用 A 的环境变量名；B 使用 safeStorage 保存令牌。普通 JSON 不保存真实令牌：
 
 ```json
 {
@@ -89,51 +101,52 @@ serviceId 是错误路由检查，不能代替加密身份认证。复制 B 的�
     "lab-a": {
       "endpoint": "http://127.0.0.1:17322/api/v1",
       "expectedServiceId": "terminal-a",
-      "credentialRef": "serialterminal/lab-a"
+      "tokenEnv": "LAB_A_TOKEN"
     },
     "lab-b": {
       "endpoint": "http://127.0.0.1:17323/api/v1",
       "expectedServiceId": "terminal-b",
-      "credentialRef": "serialterminal/lab-b"
+      "tokenEnv": "LAB_B_TOKEN"
     }
   }
 }
 ```
 
 - CLI 使用 `--target`，无参数时只允许用户显式设置的 defaultTarget；没有默认值就报 TARGET_REQUIRED，不根据目标数量或最近一次使用推断。
-- 显式 endpoint 模式与 target 模式互斥；临时 endpoint 也必须具备独立凭据和预期服务身份，不能继承另一个目标的令牌。
+- 当前仅支持配置文件目标；临时 `--endpoint`、target 增删/登记命令与自动发现尚未实现。
 - 首次登记由人核对 SSH 主机与 capabilities 返回的服务身份。非交互 Agent 不能自动信任陌生 serviceId。
 - 后续每次客户端建立连接/恢复时检查 serviceId 和 serverInstanceId；服务身份不符停止操作，尤其不能自动重新申请控制权。
 - API 每个响应 meta 包含 serviceId、serverInstanceId；客户端核对来源，CLI/MCP 再附加本地 target。target 不是服务端认证参数。
-- 编辑 endpoint/expectedServiceId/凭据绑定时，废弃该目标的运行缓存；不把已执行操作迁移到新目标。
+- 进程启动读取 endpoint/expectedServiceId/凭据绑定；修改后重启客户端，不把旧操作/游标迁移到新配置。
 - 凭据按目标读取，HTTP 客户端不跟随携带认证的跨地址重定向；无论只读还是变更均不把请求转交另一服务。
 - MCP 首版启动时固定 `--target lab-a`，工具调用中不接受任意 URL。多个目标可配置多个 MCP 服务项。
 
-拟议命令：
+当前命令（包内也可用 `node cli/st.js` 代替 `st`）：
 
 ```sh
-st targets list --json
-st targets inspect --target lab-a --json
-st --target lab-a sessions list --json
-st --target lab-b output read --session sess-b --start earliest --view text --encoding utf8 --json
-st --target lab-a mcp serve --stdio
+st --config targets.json targets list --json
+st --config targets.json --target lab-a targets inspect --json
+st --config targets.json --target lab-a sessions list --json
+st --config targets.json --target lab-b output read --session sess-b --start earliest --view text --encoding utf8 --json
+st --config targets.json --target lab-a mcp serve --stdio
 ```
 
-`targets inspect` 核对网络与身份，不授予新信任、不自动修改配置。target 增删/默认值设置是 A 本地配置操作，与 B 串口控制分开。详细命令名在 S1 固定。
+`targets list` 读取本地配置，`targets inspect` 认证并核对网络与服务身份，均不授予新信任或修改配置。target 增删/defaultTarget 由人编辑 A 的配置文件，与 B 的串口控制分开；MCP 即使配置了默认值也必须显式 `--target`。
 
 ## 4. S1：收敛范围与契约（P0）
 
-依赖：无。交付：可实施 schema、状态机与测试用例表；不先引入网络服务。
+依赖：无。交付：已落地的输入/结果契约、状态机、限额和测试用例。
 
-- [ ] 明确 raw/text 首版必需，logs 可选；GUI 打开串口，远程 manage 后置。
-- [ ] 固定 serviceId 持久范围、实例/连接代次、旧会话只读保留与失效规则。
-- [ ] 定义 target 配置、选择优先级、身份登记与变更行为、凭据引用存储、错误码和 JSON 来源封装。
-- [ ] 固定 API schema、限额、operation 状态、租约规则、去重与结果保留保证。
-- [ ] 决定旧去重记录消失时的保守处理；未能确认记录仍保留时不重新 POST 变更。必要时增加只读 requestId 查询入口，先更新设计契约，不能擅自假设已有该端点。
-- [ ] 决定 Node runtime、CLI 发布方式、真实 MCP 客户端和兼容 SDK/协议版本；不以文档中的协议版本代替互通验证。
-- [ ] 列出已有内部解码事件与未来共享投影字段映射，不直接冻结当前 IPC 为 API。
+- [x] 明确 raw/text 首版必需，logs 可选；GUI 打开串口，远程 manage 后置。
+- [x] 固定 serviceId 持久范围、API 实例/物理连接身份、旧会话只读保留与失效规则。
+- [x] 固定 targets.json/tokenEnv、显式选择、人工身份登记、错误码和 JSON 来源封装。
+- [x] 固定已实现 API 的输入/结果结构、限额、operation 状态、租约规则、去重与结果保留保证。
+- [x] 以只读 requestId 查询恢复原操作；记录过期或实例变化不能证明未执行，客户端不重发不确定变更。
+- [x] 选定 Node >=22.12、无运行时便携包和 MCP 协议 2025-06-18；适配器使用 Node 内置依赖。
+- [ ] 选定实际 MCP Agent 客户端并完成兼容性验收，不能用协议版本或子进程测试代替。
+- [x] 在共用数据契约中区分已有 raw/records 来源字段和未来网络投影，不直接冻结当前 IPC 为 API。
 
-验收门槛：正常读取/交互、跨目标误连、服务重启、串口重连、超时、接管、部分写入均有明确结果；没有把“写入成功”定义为设备业务成功。
+契约验收：正常读取/交互、跨目标误连、实例重启、串口重连、超时、接管、部分写入已有明确语义；“写入成功”不等于设备业务成功。实机执行证据仍分别按 M1–M3 收集。
 
 ## 5. S2：共享会话服务与接收 journal（P0）
 
@@ -144,10 +157,11 @@ st --target lab-a mcp serve --stdio
 - [x] 在解码、显示和丢弃策略之前统一记录seq、绝对偏移、receivedAt，并将来源回执传入解码，保留跨包首字节时间和sourceSeqRange。
 - [x] 内部精确计数与对外十进制字符串映射；插件run内number偏移独立。默认在Number.MAX_SAFE_INTEGER-maxFeedBytes预算后、继续feed前同配置换run，旧run先finish完整提交，新run从0开始；失败明确回退，不发送不精确offset。
 - [x] 核心先记录原始历史和来源回执，再分发给现有DecoderSource及本地raw显示/图表适配；OperationService等待器观察同一历史。显示清空/延迟/窗口缺失不删除历史或触发重解码。
-- [ ] 将RX ended、解码drain、projection completed与旧连接历史生命周期分开。物理close立即撤销租约/结束原始历史，同组重连等待旧decoderDrain；现已补故障回退/预加载/close路径的进程退出等待，停止失败拒绝收尾并报告。稳定投影完成/保留状态仍待S7B。
-- [ ] 保留现有 GUI 解码、日志保存、HEX、过滤、自动触发的行为；界面清屏不删除源历史。
+- [x] 分开物理 RX ended 与解码 drain：close 立即撤销租约/结束原始历史，同组重连等待旧 decoderDrain；故障回退/预加载/close 路径等待进程退出，停止失败拒绝收尾并报告。
+- [ ] 实现稳定网络投影的 completed/保留状态，按 S7B 推进，不以本地 drain 代替。
+- [ ] 完成既有 GUI 解码、日志保存、HEX、过滤、图表及自动触发的整体验收。相关自动化已通过，完整主窗口/真实串口尚未验证。
 
-验收门槛：相关回归通过；多组不串流；解码失败不使原始历史断流；插件及 GUI 慢处理不阻塞真实 RX。
+验收门槛（未全部通过）：相关回归、多组隔离与解码故障后的 raw 连续性已有自动化；真实高吞吐、GUI/插件慢处理和完整窗口尚需验证。当前本地回调仍同步执行，任意慢回调可能阻塞事件循环。
 
 复用边界：DecoderSource.retained 用于未提交输入与故障回退，release 会释放已提交数据，不能充当 API journal；electron-service 的 renderer ack 也不是远程确认或持久化。
 
@@ -155,12 +169,12 @@ st --target lab-a mcp serve --stdio
 
 依赖：S2。交付：不依赖 HTTP 的可测试读取服务。
 
-- [ ] 实现每会话/全局字节、记录数及元数据预算，raw 历史淘汰可观察。
-- [ ] 实现 now/earliest/cursor、分页、有界长轮询、取消与空页。
-- [ ] 实现 UTF-8/ASCII/GBK 增量字符视图、跨请求残留/检查点及无换行提示符。
-- [ ] 实现 HISTORY_GAP、decoderReset、错误实例/会话/视图游标拒绝；分页不拆坏字符。
-- [ ] 保留已结束会话的有限历史，原授权仍有效时只读收尾；淘汰后返回明确错误。
-- [ ] 多读者各持游标，不消费彼此数据，不无限 pin 住缓冲。
+- [x] 实现每会话/全局字节、记录数及元数据预算，raw 历史淘汰可观察。
+- [x] 实现 now/earliest/cursor、分页、有界长轮询、取消与空页。
+- [x] 实现 UTF-8/ASCII/GBK 增量字符视图、跨请求残留/检查点及无换行提示符。
+- [x] 实现 HISTORY_GAP、decoderReset、错误实例/会话/视图游标拒绝；分页不拆坏字符。
+- [x] 保留已结束会话的有限历史，原授权仍有效时只读收尾；淘汰后返回明确错误。
+- [x] 多读者各持游标，不消费彼此数据，不无限 pin 住缓冲；检查点也受独立限额。
 
 验收门槛：分块和分页边界下原始字节一致、字符正确、不漏不重；GUI 清屏/codec 切换不影响 raw 游标；会话重连与旧历史访问分开。
 
@@ -168,13 +182,13 @@ st --target lab-a mcp serve --stdio
 
 依赖：S3。交付：A 可操作的只读客户端与 B 的可控 API 开关。
 
-- [ ] 回环 HTTP 服务、capabilities、授权范围内的 sessions/get/output；凭据、设备 ACL、Host/Origin 和资源限额。
-- [ ] API 响应附带 serviceId/实例；启动或配置故障不能静默回落为网络全接口监听。
-- [ ] 建立 CLI/MCP 共用客户端：schema 校验、超时/取消、身份核对、错误映射；不传递任意 IPC 或本地文件路径。
-- [ ] CLI 提供 target 登记/列举/检查、显式默认值、会话列举、JSON 读取和 NDJSON follow；每个结果有目标及实际来源。
-- [ ] endpoint/凭据不得跨 target 泄漏；跨地址重定向拒绝；目标修改后旧缓存失效。
-- [ ] GUI 显示监听与授权状态；提供启停，禁用远程服务不关闭本地串口或解码。
-- [ ] 文档提供 lab-a/lab-b 两条不同本地端口的 SSH 示例和 Host 允许列表配置；隧道建立后认证探测 API。
+- [x] 回环 HTTP 服务、capabilities、授权组的 sessions/get/output；bearer 凭据、组权限、Host/Origin 和资源限额。
+- [x] API 响应附带 serviceId/实例；启动或配置故障不会回落为全接口监听。
+- [x] CLI/MCP 共用客户端：请求边界校验、响应封装身份核对、超时/取消和错误映射；不转发任意 IPC/路径。未对全部响应执行完整 JSON Schema 校验。
+- [x] CLI 提供 targets list/inspect、显式 defaultTarget、会话列举、JSON 读取和 NDJSON follow，结果带来源。登记/修改目标通过手工配置文件完成。
+- [x] endpoint/凭据按 target 读取；拒绝重定向。进程固定已读取的配置，修改后重新启动客户端，不迁移旧状态。
+- [x] GUI 显示监听/授权状态并提供启停；禁用远程服务不关闭本地串口或解码。
+- [x] 文档提供两个目标的不同 A 端口、正向/反向 SSH 和 Host 允许列表说明；建立隧道后认证探测 API。
 
 验收门槛：至少两个服务同时在线、都具有同名端口；显式 target 路由正确。交换隧道目标、错误 serviceId、未设 target、凭据错用均明确失败；服务重启仅改变实例，不自动接受服务身份变化。
 
@@ -184,12 +198,12 @@ M1 演示：不安装 A 侧 Electron/串口模块，读取两台 B 的 raw/text�
 
 依赖：M1。交付：所有写路径共享的权限与控制状态机，先不放开任意远程写。
 
-- [ ] local/remote 控制、主体绑定、TTL、续租、释放、fencing 和失联回收。
-- [ ] 终端逐键/粘贴、输入框、快捷、周期和自动触发全部进入相同写仲裁。
-- [ ] 在入队及实际提交前同时校验目标服务上下文、sessionId 和 lease；连接更替拒绝迟到请求。
-- [ ] 远程控制期间拒绝本地写并暂停自动发送；租约结束后自动任务保持暂停。
-- [ ] GUI 显示控制者与剩余租约，人工收回；记录控制变化与拒绝原因。
-- [ ] 断连立即失效，不因旧解码器 drain 延长租约。
+- [x] local/remote、授权主体绑定、单调时钟 TTL、续租、释放、fencing 和失联回收；首版为共享令牌主体。
+- [x] 终端逐键/粘贴、输入框、快捷、周期和自动触发进入同一写仲裁。
+- [x] API 校验目标服务上下文，发送入队及实际提交均校验连接/控制代次和租约，拒绝迟到请求。
+- [x] 远程控制期间拒绝本地写并暂停自动发送；租约结束后自动任务保持暂停。
+- [x] GUI 显示控制者标签与剩余租约，允许人工收回；状态变化和拒绝原因可观察。独立审计记录另见 S6。
+- [x] 断连立即使租约失效，不因旧解码器 drain 延长租约。
 
 验收门槛：两个 Agent 竞争仅一个获得控制；人工接管、到期、旧租约、新会话后都不能继续提交；所有入口均覆盖，不存在绕过路径。
 
@@ -197,15 +211,16 @@ M1 演示：不安装 A 侧 Electron/串口模块，读取两台 B 的 raw/text�
 
 依赖：S5。交付：API/CLI 受控交互，不把网络请求寿命当设备操作寿命。
 
-- [ ] 实现 accepted/running/终态、writeStage、查询、取消与有界结果保存。
-- [ ] 实现 write、wait-for、exchange，先注册匹配与起始位置，再提交写入；首版字面量 text/bytesHex。
-- [ ] 单会话变更串行，BUSY 明确；跨包响应、快响应、超时、输出预算和租约续期。
-- [ ] 主体/实例/requestId 去重，同键同载荷返回原操作，同键异载荷冲突；限额满时不提前淘汰保证期内记录后再允许重发。
-- [ ] 写回调、drain 与设备响应独立；部分写入和连接中断如实报告 executionUnknown/indeterminate。
-- [ ] 隧道断开不自动重发；恢复先核对 target/serviceId、实例、会话，查询原操作后补读。
-- [ ] 旧连接结束后仍允许查询已存在操作结果及保留历史；不在旧连接新建写入、租约或等待器。已终结 operation 不被 drain 复活。
-- [ ] Ctrl+C 只尽力取消客户端操作/释放租约，不隐式向串口发送 0x03。
-- [ ] 审计来源、控制、请求和写入证据，令牌不入日志，载荷默认只留长度/摘要。
+- [x] accepted/running/终态、writeStage、查询、取消与有界结果保存。
+- [x] write、wait-for、exchange；exchange 先注册观察起点/匹配再提交 TX，首版字面量 text/bytesHex。
+- [x] 单会话活跃操作串行、BUSY、跨包/快响应、超时、输出预算和客户端等待期间续租。
+- [x] 主体/实例/requestId 去重，同键同载荷返回原操作，异载荷冲突；满载拒绝新操作，不提前淘汰保证期结果。
+- [x] 独立记录写回调、drain 与设备响应；部分写入和连接中断如实报告 executionUnknown/indeterminate。
+- [x] 客户端网络失败不重发；人工恢复先核对身份/实例/会话，再以 operationId 或原 requestId 只读查询并补读。
+- [x] 保留期内允许查询旧连接操作/历史；旧连接不新建写入、租约或等待器，晚到 drain/RX 不复活终态。
+- [x] Ctrl+C 不发送串口 0x03。CLI 尽力取消已知操作，不释放调用者提供的租约；MCP 有序退出尽力释放本适配器取得回执的租约。
+- [x] 操作快照保留来源/请求标识、TX 长度/摘要及写入/响应证据，令牌不入日志。
+- [ ] 实现独立的控制/请求/写入审计事件、保留预算和查询机制；现有操作快照及临时 UI 事件不能替代。
 
 验收门槛：POST 返回丢失、查询返回丢失、去重到期、服务崩溃、部分写入、写后断连都有覆盖；不承诺 exactly-once，不以超时自动补发。M2 演示完成获取控制→exchange→查询→释放及人工接管。
 
@@ -219,7 +234,7 @@ M1 演示：不安装 A 侧 Electron/串口模块，读取两台 B 的 raw/text�
 - [x] stdout仅协议，错误写stderr；工具结果带目标及服务身份，设备输出标注为外部数据。
 - [x] 多目标采用多个MCP配置项，分别锁定target；工具不接收任意endpoint。
 
-验收门槛（未通过）：实际Agent客户端尚未选定并完成互通。本次按官方2025-06-18 schema实现Node内置依赖适配器，协议/子进程测试不代替实际Agent读取、控制、exchange、取消、重启恢复与错误目标拒绝。
+验收门槛（未通过）：实际 Agent 客户端尚未选定并完成互通。当前按官方 2025-06-18 schema 实现 Node 内置依赖适配器，协议/子进程测试不代替实际 Agent 读取、控制、exchange、取消、重启恢复与错误目标拒绝。
 
 ## 11. S7B：可选 logs 发布（L1）
 
@@ -239,14 +254,15 @@ M1 演示：不安装 A 侧 Electron/串口模块，读取两台 B 的 raw/text�
 
 依赖：S7A；若交付 L1，还需其独立证据。
 
-- [ ] 自动化：契约、状态机、历史分页、权限、双目标与错误注入；相关改动执行 `npm test`，记录实际结果。
-- [ ] 测试的临时文件/日志/配置放入工作区隔离目录，避免污染真实用户配置；不借冒烟启动覆盖原串口连接。
-- [ ] 两台真实主机加实际串口设备：SSH 中断、拔插、人工接管、休眠/唤醒、实例重启及高吞吐慢读。
-- [ ] 多目标测试至少两个不同服务；双机环境可另用隔离模拟服务补足路由用例，但模拟不冒充真实多主机验收。
-- [ ] 分发桌面端与独立 CLI；CLI 安装无需 Electron/串口原生依赖。验证支持的 Node runtime 与 Windows/Linux 目标平台，未测平台明确标注。
-- [ ] 安装包验证 B 的 API 生命周期、现有 Python/解码资源和 GUI 收尾；只读及受控路径分别回归。
-- [ ] 提供快速开始：B 启用 API→打开串口→A 建 SSH→登记 target/身份→CLI 观察→MCP 配置→控制与接管。
-- [ ] 提供故障指南：SSH/本地监听/API 不可达的区分、Host 拒绝、身份不符、HISTORY_GAP、租约冲突、结果未知。
+- [x] 契约、状态机、历史分页、权限、双目标及错误注入自动化；最新源码全量基线 960 项通过，测试入口 `node scripts/run-tests.js`。
+- [x] 测试使用工作区隔离配置/临时目录，不覆盖真实用户连接和设置。
+- [ ] 两台真实主机加实际串口设备：SSH 中断、拔插、人工接管、休眠/唤醒、实例重启及高吞吐慢读。单目标反向 SSH 读取/持续观测已由用户通过。
+- [ ] 至少两个不同真实服务同时路由验收。已有模拟双目标用例不能替代；同名端口、错隧道/凭据/身份必须明确区分。
+- [x] 已交付独立 Node CLI 只读包及后续 MCP 包，含启动器、模板、来源和校验，安装不需 Electron/串口原生依赖。
+- [ ] 验证 Node >=22.12 及 Windows/Linux 目标平台；免运行时原生 CLI 后置。当前本地 Node20 测试与用户 Linux 读取不代表完整平台覆盖。
+- [ ] 分发并验证 B 桌面安装包的 API 生命周期、Python/解码资源和完整 GUI 收尾；只读/受控路径分别验收。
+- [x] 快速开始覆盖 B 启用 API/串口、A SSH/target/身份、CLI 观察、MCP 配置及控制/接管说明。
+- [x] 故障说明覆盖 SSH/API 不可达、Host、身份、历史缺口、租约冲突及结果未知；实际故障演练仍未通过。
 
 M3 门槛：实际 Agent 可按文档完成完整流程；权限与失败路径可复现；文档明确 GUI 必须运行、有限历史/去重和未测范围。
 
@@ -262,10 +278,16 @@ M3 门槛：实际 Agent 可按文档完成完整流程；权限与失败路径�
 | 解码复用 | 同投影、独立历史、drain、脱敏、读取不执行脚本 | S7B |
 | 部署可用 | 隧道和 API 独立检查、账号权限、打包与文档 | S4/S8 |
 
-每个实施提交应能回滚并说明对既有 GUI/解码行为的影响。API 默认关闭，只读先交付；S5/S6 验证完成前不对外启用写权限。不以“文档已补齐”或“单机 mock 通过”勾选真实双机交付。
+每个实施提交应能回滚并说明对既有 GUI/解码行为的影响。API 默认关闭，控制和写入必须分别本地授权。S5/S6 实机验收时只对已确认用途的设备/指令临时授权；不能以文档补齐或单机模拟通过勾选真实交付。
 
 ## 14. 下一步起点
 
-代码起点：SerialControl 统一发送，OperationService 维护有界操作与requestId索引，API/CLI支持write/wait-for/exchange/get/find/cancel；B必须另勾writeGroups才可发送。
+代码基础已具备：SerialSessionService 统一连接/RX，SerialControl 统一发送，OperationService 提供有界操作/requestId 索引，API/CLI/MCP 复用同一客户端与权限边界。无需重复实现已勾选条目。
 
-接续：本地stdio MCP基础代码已完成，实际Agent互通仍待验收。S2已补共享RX来源、BigInt绝对范围、自动run轮换、独立连接核心及核心RX分发；后续核验生命周期/GUI整合与资源预算，稳定投影/有界logs历史及脱敏另按S7B实施。插件解析状态不跨run迁移。S6需真实硬件写入/接管/隧道故障验收。用户已完成服务器反向SSH只读与持续观测，原生免运行时CLI及完整平台/安装包验收未完成。同实例内存去重不保证exactly-once或崩溃恢复，不等同M2/M3完成。
+接续按三类推进：
+
+1. **优先验收**：两个真实服务的路由/错连、SSH 故障补读；安全设备指令上的租约/写入/exchange/人工接管与结果未知；选定实际 Agent 做 stdio 互通。验收步骤见[使用说明](REMOTE_AGENT_USAGE.md#10-待执行验收清单)。
+2. **核心与交付验证**：完整 GUI、真实高吞吐/慢读、拔插/休眠、Node >=22.12 和桌面安装包。保留已有单目标读取/持续观测结果，补齐其余门槛。
+3. **剩余代码**：S6 独立审计事件存储/查询；可选 S7B 稳定网络投影、有界 logs 历史与发布脱敏。多主体 ACL、原生免运行时 CLI 等扩展继续后置。
+
+同实例内存去重不保证 exactly-once 或跨崩溃恢复；未知执行不能自动重放。插件状态不跨 run 迁移。M1 的部分实机通过、MCP 基础实现和 960 项回归均不等于 M2/M3 整体验收。

@@ -15,12 +15,12 @@ node --version
 node cli/st.js --help
 ```
 
-Unix 也可用 `sh ./st --help`（可执行位保留时可直接 `./st`）；Windows 用 `st.cmd --help` 或 `node cli/st.js --help`。下面统一用跨平台的 node 命令。无须运行 npm install。`BUILD.json` 记录构建来源，`FILES.sha256` 列出包内文件校验值。
+Unix 可用 `sh ./st --help`（保留可执行位时可用 `./st`）；Windows 用 `st.cmd --help` 或 `node cli/st.js --help`。下面统一使用 node。`BUILD.json` 记录构建来源，`FILES.sha256` 校验包内文件；发布的 `.tar.gz.sha256` 校验归档。已交付的只读包与后续 MCP 包都使用开发版本 `0.1.2`，仅看文件名不能区分，请核对构建来源/校验值；旧包没有的命令需取得对应新包。
 
 ## 2. B 只做一次配置
 
 1. 打开真实串口，确认本地有输出。
-2. 在串口设置打开 **Remote Agent / 远程访问**，读取授权勾选该组。
+2. 在左侧栏 **设置** 标签页顶部打开 **Remote Agent / 远程访问**，读取授权勾选该组。
 3. B API port 保持 17321，A forwarded port 保持 17322；先不要勾控制或发送。
 4. 启用，复制 serviceId；安全传递访问令牌。不要把令牌写入 JSON 或测试报告。
 
@@ -34,7 +34,13 @@ API 只监听 B 的回环地址，GUI 必须保持运行。SSH 账号和服务�
 ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:17322:127.0.0.1:17321 user@computer-b
 ```
 
-若服务器不能主动连接 B，可能需要反向隧道；不要把 API 改为公网监听来尝试，先确认网络拓扑再调整方案。
+若只有 B 能主动 SSH 连接 A，可改为在 B 建立反向隧道（核对 A 的主机密钥，替换账号/主机；A 的 SSH 服务需允许该回环转发）：
+
+```sh
+ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -R 127.0.0.1:17322:127.0.0.1:17321 user@server-a
+```
+
+两种方式都让 A 访问自身回环 17322，B API 仍仅回环监听。A 的 forwarded port 与 B 面板 Host 设置需一致；SSH 由部署者管理，CLI 不自动建隧道或重连。
 
 在服务器另一个终端进入解压目录，将 `targets.example.json` 复制为 `targets.json`，把 `expectedServiceId` 改成 B 面板的真实 serviceId。endpoint 和别名 lab 可先保持原值。
 
@@ -83,7 +89,7 @@ node cli/st.js --config targets.json --target lab output follow --session SESSIO
 
 设备输出作为 JSON 转义字符串显示，不直接执行 ANSI 控制序列。Ctrl+C 仅退出观察，不发送串口 Ctrl+C。
 
-首次通过就完成“真实服务器→SSH→B API→物理串口读取”的基础验收。先反馈 check 的结果或错误码即可；无需马上做全部故障测试。令牌不要随结果分享。
+首次通过可记录“真实服务器→SSH→B API→物理串口读取”的基础证据，仍需单独验证持续观测、双真实服务、故障、写控及实际 Agent。报告保留版本和结果/错误码，移除令牌及敏感设备内容。完整待验收清单见随包 `docs/REMOTE_AGENT_USAGE.md` 第 10 节。
 
 ## 故障定位与后续交互
 
@@ -100,7 +106,7 @@ node cli/st.js --config targets.json --target lab output follow --session SESSIO
 
 ## Agent 的 MCP 接入
 
-本次新包增加本地stdio MCP（旧包需更新），共用targets.json和tokenEnv，不需npm install：
+当前 MCP 便携包包含本地 stdio 适配器，共用 targets.json/tokenEnv，无须 npm install。若现有 `0.1.2` 包不识别下列命令，按 `BUILD.json` 和校验值确认是否为较早只读包，不能只比较版本文件名：
 
 ```sh
 node cli/st.js --config targets.json --target lab mcp serve --stdio
