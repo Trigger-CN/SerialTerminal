@@ -7,6 +7,7 @@
     "start": "electron .",
     "test": "node scripts/run-tests.js",
     "rebuild": "electron-rebuild -f -w serialport,node-pty && node scripts/prepare-node-pty.js",
+    "dist:cli": "node scripts/package-cli.js",
     "dist": "electron-builder -c.npmRebuild=false --publish never",
     "dist:win": "electron-builder --win -c.npmRebuild=false --publish never",
     "dist:linux": "electron-builder --linux -c.npmRebuild=false --publish never",

@@ -50,9 +50,11 @@ function createFixture(config = {}) {
     // 用桩会让测试失去对目录结构的校验能力。名字必须与 main.js 中的别名一致。
     buildPortFolderName: require('../src/log/log-directory').buildPortLogFolderName,
     SerialPort: FakePort, SerialPortClaimTable, normalizePortKey,
+    SerialControl: require('../src/serial/serial-control').SerialControl,
     ipcMain: { handle: (name, fn) => handles[name] = fn, on: (name, fn) => listeners[name] = fn },
     // This fixture isolates serial/log ownership; process protocol is tested separately.
     logCodecService: { start: async () => {}, push: () => {}, finish: async () => {} },
+    remoteService: { history: new (require('../src/serial/serial-history').SerialHistory)() },
     setInterval: () => 1, clearInterval: () => {}, setImmediate: () => {},
     SERIAL_ENCODINGS: new Set(['utf8', 'ascii', 'gbk']), oneOf: (value, values, fallback) => values.has(value) ? value : fallback,
     buildSerialWriteBuffer: () => ({ ok: true, bytes: Buffer.from('x') }),

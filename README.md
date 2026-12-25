@@ -470,6 +470,13 @@ npm run dist:linux
 - 串口协议开发过程中的快速发送与重复命令测试
 - 需要桌面端图形界面的串口联调工具替代方案
 
+## 设计文档
+
+- [CLI便携包快速开始](cli/README.md)：上传服务器解压后执行，无须npm install；需要Node>=22.12，使用check简化真实SSH只读测试。
+- [远程Agent接入使用说明](docs/REMOTE_AGENT_USAGE.md)：API、多目标CLI/本地stdio MCP、授权、历史、租约及恢复；用户已验证反向SSH实机只读与持续观测，MCP实际Agent及写入故障验收待完成。
+- [API + CLI/MCP 远程 Agent 接入设计](docs/REMOTE_AGENT_API_DESIGN.md)：SSH 架构、流程、API 契约、游标、控制租约和 CLI/MCP；完整设计仍含未实现能力。
+- [远程 Agent 接入开发计划](docs/REMOTE_AGENT_IMPLEMENTATION_PLAN.md)：S1–S8任务、里程碑、多目标与解码复用验收及当前进度。
+
 ## License
 
 MIT

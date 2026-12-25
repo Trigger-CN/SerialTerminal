@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard, net, crashReporter } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard, net, safeStorage, crashReporter } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { createTelemetryReporter, UUID_PATTERN } = require('./src/common/telemetry-reporter');
@@ -12,7 +12,9 @@ const yaml = require('js-yaml');
 const fontList = require('font-list');
 const { t, getLanguage, DEFAULT_LANGUAGE } = require('./src/common/i18n');
 const { createLogCodecService } = require('./src/log-codecs/electron-service');
+const { createRemoteService } = require('./src/remote/electron-service');
 const { buildSerialWriteBuffer } = require('./src/serial/serial-codec');
+const { SerialControl } = require('./src/serial/serial-control');
 const { normalizeFontWeight, normalizeIntegerSetting } = require('./src/common/config-values');
 const { normalizeBaudRate, normalizeCustomBaudRates, isStandardBaudRate } = require('./src/serial/baud-rates');
 const { normalizeSearchHistory } = require('./src/common/search-history');
@@ -2295,6 +2297,7 @@ function drainDecodersForExit({ quit = true } = {}) {
   decoderShutdownShouldQuit ||= quit;
   if (decoderShutdownPromise) return decoderShutdownPromise;
   decoderShutdownPromise = (async () => {
+    await remoteService.stop();
     for (const session of serialSessions.values()) {
       session.cancelConnect = true;
       session.sessionId++;
@@ -3140,7 +3143,19 @@ const logCodecService = createLogCodecService({
   }
 });
 
+const remoteService = createRemoteService({
+  ipcMain, safeStorage, userData: app.getPath('userData'), getWindow: () => mainWindow,
+  getGroups: () => currentConfig.serialGroups || [], getControl: () => serialControl,
+  getSessions: () => [...serialSessions.values()]
+});
+
 const serialSessions = new Map();
+const serialControl = new SerialControl({
+  getSession: groupId => getSerialSession(groupId),
+  onChange: update => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('serial-control-changed', update);
+  }
+});
 // 同一个物理端口同一时刻只允许一个分组占用。驱动通常会拒绝重复打开，
 // 但那不是应用保证（部分虚拟串口/复合设备允许共享打开），因此在应用层显式拦住。
 const serialPortClaims = new SerialPortClaimTable();
@@ -3292,6 +3307,7 @@ function queueSerialOutput(session, data, sessionId) {
     session.outputBuckets.set(sessionId, entries);
   }
   const receivedAt = Date.now();
+  if (session.remoteSessionId) remoteService.history.push(session.remoteSessionId, data, receivedAt);
   logCodecService.push(session.groupId, sessionId, data, receivedAt);
   entries.push({ data: Buffer.from(data), receivedAt });
   if (!session.outputFlushScheduled) {
@@ -3311,6 +3327,8 @@ function cleanupSerialConnection(message = null, port = null, groupId = DEFAULT_
   if (port && port !== session.port) return;
   if (session.cleanupComplete) return session.decoderDrain;
   session.cleanupComplete = true;
+  serialControl.disconnect(groupId);
+  if (session.remoteSessionId) remoteService.history.close(session.remoteSessionId);
   session.sessionId++;
   serialPortClaims.releasePort(session.groupId, session.portPath, session.claimToken);
   session.claimToken = null;
@@ -3349,26 +3367,7 @@ function writeSerialPayload(request) {
   });
   if (!built.ok) return Promise.resolve(built);
 
-  const port = session.port;
-  const sessionId = session.sessionId;
-  return new Promise(resolve => {
-    try {
-      port.write(built.bytes, error => {
-        if (error) {
-          resolve({ ok: false, code: 'SERIAL_WRITE_FAILED', message: error.message });
-          return;
-        }
-        if (session.port !== port || session.sessionId !== sessionId || session.cleanupComplete) {
-          resolve({ ok: false, code: 'STALE_SERIAL_SESSION', message: 'Serial connection has changed' });
-          return;
-        }
-        session.throughput.txCurrentBytes += built.bytes.length;
-        resolve({ ok: true, bytesWritten: built.bytes.length, sessionId });
-      });
-    } catch (error) {
-      resolve({ ok: false, code: 'SERIAL_WRITE_FAILED', message: error.message });
-    }
-  });
+  return serialControl.writeLocal({ ...request, groupId }, built.bytes);
 }
 
 ipcMain.handle('list-ports', async () => {
@@ -3450,6 +3449,13 @@ ipcMain.handle('connect-serial', async (event, options = {}) => {
           });
           return;
         }
+        try {
+          session.remoteSessionId = remoteService.history.open({ groupId, portPath: path,
+            serialOptions: { baudRate: Number(baudRate), dataBits: Number(dataBits || 8), stopBits: Number(stopBits || 1), parity: parity || 'none' } });
+        } catch (error) {
+          session.remoteSessionId = null;
+          log.warn('Remote history unavailable for this connection:', error.message);
+        }
         writeLog(`\r\n[SERIAL CONNECTED] ${path} ${baudRate} ${dataBits}N${stopBits}\r\n`, groupId);
         initializeThroughputState(session);
         resolve({ ok: true, sessionId: connectionSessionId, groupId });
@@ -3488,6 +3494,22 @@ ipcMain.handle('connect-serial', async (event, options = {}) => {
   } finally {
     session.connectInProgress = false;
   }
+});
+
+function assertSerialControlSender(event) {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Main window access required');
+}
+ipcMain.handle('serial-control-status', (event, payload = {}) => {
+  assertSerialControlSender(event);
+  return serialControl.snapshot(normalizeSerialGroupId(payload.groupId));
+});
+ipcMain.handle('serial-control-local', (event, payload = {}) => {
+  assertSerialControlSender(event);
+  return serialControl.takeLocal(normalizeSerialGroupId(payload.groupId));
+});
+ipcMain.handle('serial-control-resume', (event, payload = {}) => {
+  assertSerialControlSender(event);
+  return serialControl.resumeAutomation(normalizeSerialGroupId(payload.groupId));
 });
 
 ipcMain.handle('serial-write', (event, request) => writeSerialPayload(request));

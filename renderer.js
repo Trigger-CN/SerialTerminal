@@ -1,6 +1,9 @@
 const { ipcRenderer } = require('electron');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
+window.addEventListener('DOMContentLoaded', () => {
+    require('./src/remote/panel').mountRemotePanel(document.getElementById('remote-agent-panel'), ipcRenderer);
+});
 
 window.addEventListener('error', (event) => {
     ipcRenderer.send('renderer-diagnostic-log', {
@@ -6195,12 +6198,14 @@ async function sendSerialRequest(request, maxBytes = SEND_LIMITS.main, { silent 
     }
     try {
         const requestSessionId = getGroupSessionId(targetGroupId);
+        const control = await ipcRenderer.invoke('serial-control-status', { groupId: targetGroupId });
         const writeRequest = {
             groupId: targetGroupId,
             mode: profileRequest.mode, content: profileRequest.content,
             encoding: profileRequest.encoding, appendCrLf: profileRequest.appendCrLf,
             source: request.source || 'renderer', terminalEnter: request.terminalEnter === true,
-            newlineMode: request.newlineMode || targetDisplay.newlineMode, sessionId: requestSessionId
+            newlineMode: request.newlineMode || targetDisplay.newlineMode, sessionId: requestSessionId,
+            controlGeneration: control.generation
         };
         const pendingWrite = (serialWriteChains.get(targetGroupId) || Promise.resolve()).then(() => {
             if (serialGroupRegistry.getGroup(targetGroupId) !== targetRegistry || !isGroupConnected(targetGroupId) || requestSessionId !== getGroupSessionId(targetGroupId)) {
@@ -8878,6 +8883,20 @@ let quickSendUngroupedCollapsed = false;
 let quickSendGroupDragState = null;
 const quickSendCollapseAnimations = new WeakMap();
 const quickSendTriggerInFlight = new Set();
+const serialControlStates = new Map();
+ipcRenderer.on('serial-control-changed', (_event, update) => {
+    serialControlStates.set(update.groupId, update.control);
+    if (update.control.automationPaused) {
+        resetQuickTriggerReceive(update.groupId);
+        if (update.groupId === activeGroupId) {
+            stopAutoSendRuntime();
+            setActionStatus('远程控制变更：自动发送已暂停，请在 Remote Agent 面板手动恢复。');
+        }
+    } else if (update.groupId === activeGroupId) updateAutoSendState();
+});
+function isAutomationPaused(groupId) {
+    return serialControlStates.get(groupId)?.automationPaused === true;
+}
 const quickSendFlashTimers = new WeakMap();
 const quickSendClickTimers = new WeakMap();
 let quickSendDisconnectedClicks = new WeakMap();
@@ -8920,7 +8939,7 @@ function updateAutoSendValidation() {
 }
 
 async function runAutoSendTick() {
-    if (!autoSendEnableCb.checked || autoSendInFlight) return;
+    if (!autoSendEnableCb.checked || autoSendInFlight || isAutomationPaused(activeGroupId)) return;
     const generation = autoSendGeneration;
     const interval = Math.max(10, Number.parseInt(autoSendIntervalInput.value, 10) || 1000);
     // 连接判据也必须按激活分组：全局 `isConnected` 只代表默认分组，于是
@@ -8953,7 +8972,7 @@ async function runAutoSendTick() {
 
 function updateAutoSendState() {
     stopAutoSendRuntime();
-    if (autoSendEnableCb.checked && updateAutoSendValidation().ok) {
+    if (autoSendEnableCb.checked && !isAutomationPaused(activeGroupId) && updateAutoSendValidation().ok) {
         const generation = autoSendGeneration;
         const interval = Math.max(10, Number.parseInt(autoSendIntervalInput.value, 10) || 1000);
         autoSendTimer = setTimeout(() => {
@@ -9739,7 +9758,7 @@ function flashQuickSendItem(itemId, className = 'auto-trigger-flash', duration =
 }
 
 function processQuickSendAutoTriggers(bytes, groupId = REGISTRY_DEFAULT_GROUP_ID) {
-    if (!quickSendAutoTriggerEnabled) return;
+    if (!quickSendAutoTriggerEnabled || isAutomationPaused(groupId)) return;
     const triggerItems = quickSendList.filter(item => item.autoTrigger?.enabled === true && item.autoTrigger.text);
     if (!triggerItems.length) return;
     // 解码器与缓冲区按分组取：见 quickTriggerDecoders 声明处的注释。

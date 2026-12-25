@@ -1,0 +1,9 @@
+{
+  "targets": {
+    "lab": {
+      "endpoint": "http://127.0.0.1:17322/api/v1",
+      "expectedServiceId": "REPLACE_WITH_SERVICE_ID_FROM_B",
+      "tokenEnv": "SERIALTERMINAL_LAB_TOKEN"
+    }
+  }
+}

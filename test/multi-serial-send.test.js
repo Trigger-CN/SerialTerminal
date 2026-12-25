@@ -19,7 +19,7 @@ function fixture(invoke) {
     serialGroupRegistry:{getGroup:group=>sessions.has(group) ? group : null},
     getGroupDisplay:()=>({sendEncoding:'utf8',newlineMode:'crlf'}),
     validateSendContent:()=>({ok:true,bytes:Buffer.from('x')}),
-    getGroupSessionId:group=>sessions.get(group), ipcRenderer:{invoke},
+    getGroupSessionId:group=>sessions.get(group), ipcRenderer:{invoke:(channel, request)=>channel === 'serial-control-status' ? Promise.resolve({ generation:'0' }) : invoke(channel, request)},
     scrollToBottomOnSend:true,
     serialRuntimes:{get:group=>({term:{scrollToBottom:()=>scrolls.push(group)}})},
     requestAnimationFrame:callback=>callback(),

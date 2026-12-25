@@ -569,7 +569,7 @@ test('quick-send auto triggers have a persistent master switch', () => {
   assert.match(main, /quickSendAutoTriggerEnabled: true/);
   assert.match(main, /normalized\.quickSendAutoTriggerEnabled = normalizeBoolean\(source\.quickSendAutoTriggerEnabled, true\)/);
   assert.match(renderer, /applyQuickSendAutoTriggerConfig\(config\.quickSendAutoTriggerEnabled\)/);
-  assert.match(renderer, /if \(!quickSendAutoTriggerEnabled\) return;\s*const triggerItems/);
+  assert.match(renderer, /if \(!quickSendAutoTriggerEnabled \|\| isAutomationPaused\(groupId\)\) return;\s*const triggerItems/);
   assert.match(renderer, /if \(quickSendAutoTriggerEnabled && !nextEnabled\) resetQuickTriggerReceive\(\)/);
   assert.match(renderer, /ipcRenderer\.send\('save-config', \{ quickSendAutoTriggerEnabled \}\)/);
   assert.doesNotMatch(renderer, /quickSendList\.map\([^\n]*autoTrigger[^\n]*enabled/);

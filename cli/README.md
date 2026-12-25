@@ -1,0 +1,109 @@
+# SerialTerminal CLI 便携测试包
+
+本包用于上传到运行 Agent 的服务器（A），访问另一台连接物理串口并运行 SerialTerminal 的电脑（B）。不需要复制整个项目，不需要 npm install、Electron、串口驱动或管理员安装。需要服务器已有 **Node.js >=22.12** 和 SSH 客户端；本包不含 Node 运行时，也不是免运行时的原生可执行文件。
+
+B 必须运行包含 Remote Agent 功能的当前版本并保持 GUI 运行；旧的正式版若没有该面板，仅上传本 CLI 无法启用远程功能。所有命令始终显式选择 target。首次只测读取即可。
+
+## 1. 上传、解压
+
+将 `serialterminal-cli-0.1.2.tar.gz`（文件名版本随构建变化）上传到服务器，在选定目录执行：
+
+```sh
+tar -xzf serialterminal-cli-0.1.2.tar.gz
+cd serialterminal-cli-0.1.2
+node --version
+node cli/st.js --help
+```
+
+Unix 也可用 `sh ./st --help`（可执行位保留时可直接 `./st`）；Windows 用 `st.cmd --help` 或 `node cli/st.js --help`。下面统一用跨平台的 node 命令。无须运行 npm install。`BUILD.json` 记录构建来源，`FILES.sha256` 列出包内文件校验值。
+
+## 2. B 只做一次配置
+
+1. 打开真实串口，确认本地有输出。
+2. 在串口设置打开 **Remote Agent / 远程访问**，读取授权勾选该组。
+3. B API port 保持 17321，A forwarded port 保持 17322；先不要勾控制或发送。
+4. 启用，复制 serviceId；安全传递访问令牌。不要把令牌写入 JSON 或测试报告。
+
+API 只监听 B 的回环地址，GUI 必须保持运行。SSH 账号和服务需已配置，本工具不安装或配置 SSH。
+
+## 3. 服务器建立隧道
+
+在服务器一个终端运行（替换账号和 B 地址），人工核对 SSH 主机密钥：
+
+```sh
+ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:17322:127.0.0.1:17321 user@computer-b
+```
+
+若服务器不能主动连接 B，可能需要反向隧道；不要把 API 改为公网监听来尝试，先确认网络拓扑再调整方案。
+
+在服务器另一个终端进入解压目录，将 `targets.example.json` 复制为 `targets.json`，把 `expectedServiceId` 改成 B 面板的真实 serviceId。endpoint 和别名 lab 可先保持原值。
+
+```sh
+cp targets.example.json targets.json
+```
+
+Linux/macOS 的 Bash 中隐式输入令牌，避免出现在历史或终端回显：
+
+```sh
+read -r -s -p 'API token: ' SERIALTERMINAL_LAB_TOKEN; printf '\n'
+export SERIALTERMINAL_LAB_TOKEN
+```
+
+Windows PowerShell 可使用：
+
+```powershell
+Copy-Item targets.example.json targets.json
+$secret = Read-Host 'API token' -AsSecureString
+$credential = New-Object System.Net.NetworkCredential('', $secret)
+$env:SERIALTERMINAL_LAB_TOKEN = $credential.Password
+Remove-Variable credential, secret
+```
+
+## 4. 两条命令完成首次测试
+
+先检查身份和会话：
+
+```sh
+node cli/st.js --config targets.json --target lab check --json
+```
+
+预期：`ok:true`，meta.serviceId 与 B 一致，sessions 中出现目标串口。手动从中复制目标 sessionId，再预览输出（替换 SESSION_ID）：
+
+```sh
+node cli/st.js --config targets.json --target lab check --session SESSION_ID --json
+```
+
+预期：`data.output.text` 出现设备输出。预览固定读取最早保留的最多4096字节，可能为空或截断；设备尚无输出时为空并不表示 SSH 失败。此命令不申请控制、不发送、不改变设备状态，也不会自动选择会话或信任陌生服务。
+
+需要实时查看时：
+
+```sh
+node cli/st.js --config targets.json --target lab output follow --session SESSION_ID --start now --view text --encoding utf8 --format ndjson
+```
+
+设备输出作为 JSON 转义字符串显示，不直接执行 ANSI 控制序列。Ctrl+C 仅退出观察，不发送串口 Ctrl+C。
+
+首次通过就完成“真实服务器→SSH→B API→物理串口读取”的基础验收。先反馈 check 的结果或错误码即可；无需马上做全部故障测试。令牌不要随结果分享。
+
+## 故障定位与后续交互
+
+- SSH 无法连接：检查账号、地址、SSH 服务及网络可达性。
+- 网络错误/ECONNREFUSED：确认隧道仍在、B API 已启用、两侧端口一致。
+- UNAUTHENTICATED：确认当前终端已设置正确令牌。
+- FORBIDDEN：检查 B 的 A forwarded port 是否匹配17322及组授权。
+- SERVICE_ID_MISMATCH：停止并核对 B 的身份与隧道路由，不自动替换 expectedServiceId。
+- sessions 为空：确认 B 串口组被授权且物理串口已打开。
+
+写入/租约/exchange/操作恢复命令见随包的 `docs/REMOTE_AGENT_USAGE.md`。写入必须在 B 另行勾选控制和发送授权，并明确选择会话、实例、租约；不要用不熟悉的命令测试设备。
+
+本包仅包含显式列出的公开客户端和文档，不含凭据、用户配置、设备日志或桌面端运行时。生成命令：在项目根目录执行 `node scripts/package-cli.js`；输出位于 `dist/cli/`。用户已报告Linux服务器经反向SSH读取COM8（921600）实际日志及持续观测通过；Node版本、持续时长和吞吐量未记录，控制/写入/故障/安装包仍待验收。
+
+## Agent 的 MCP 接入
+
+本次新包增加本地stdio MCP（旧包需更新），共用targets.json和tokenEnv，不需npm install：
+
+```sh
+node cli/st.js --config targets.json --target lab mcp serve --stdio
+```
+
+由Agent客户端启动并通过stdin/stdout通信，手动运行等待输入属正常行为。客户端配置和工具用法见 `docs/REMOTE_AGENT_USAGE.md` 第9节。每个进程固定显式target，Agent进程必须继承令牌环境变量；stdout仅协议，业务结果带来源。协议2025-06-18，已通过模拟API和子进程测试，实际Agent互通尚待验收。

@@ -1,0 +1,170 @@
+'use strict';
+
+const http = require('node:http');
+const { timingSafeEqual, randomUUID } = require('node:crypto');
+const { performance } = require('node:perf_hooks');
+const { LIMITS, apiError } = require('./api-contract');
+const { OperationService, OP_LIMITS } = require('./operation-service');
+
+function sameSecret(actual, expected) {
+  if (typeof actual !== 'string' || typeof expected !== 'string') return false;
+  const a = Buffer.from(actual), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+async function jsonBody(req, maxBytes = 4096) {
+  if (req.headers['content-type'] !== 'application/json') throw apiError('INVALID_ARGUMENT', 'application/json is required');
+  const parts = []; let size = 0;
+  for await (const part of req) {
+    size += part.length;
+    if (size > maxBytes) throw apiError('PAYLOAD_TOO_LARGE', 'JSON request exceeds body budget', 413);
+    parts.push(part);
+  }
+  let value;
+  try { value = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw apiError('INVALID_ARGUMENT', 'Invalid JSON body'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw apiError('INVALID_ARGUMENT', 'JSON object required');
+  return value;
+}
+function createApiServer({ history, serviceId, token, groups, control, controlGroups = [], writeGroups = [], allowedHosts = [], port = 17321 }) {
+  if (!Array.isArray(groups) || !groups.length || groups.some(id => typeof id !== 'string' || !id)) throw apiError('INVALID_ARGUMENT', 'At least one authorized group is required');
+  if (typeof token !== 'string' || token.length < 32 || !serviceId) throw apiError('INVALID_ARGUMENT', 'Service identity and token are required');
+  const instanceId = randomUUID();
+  let requests = 0, rateStart = Date.now(), rateCount = 0, stopping = false;
+  if (controlGroups.some(id => !groups.includes(id)) || (controlGroups.length && !control)) throw apiError('INVALID_ARGUMENT', 'Control requires a shared controller and readable groups');
+  if (!Array.isArray(writeGroups) || writeGroups.some(id => !controlGroups.includes(id))) throw apiError('INVALID_ARGUMENT', 'Write groups must have control authorization');
+  const operations = new OperationService({ history, control, owner: instanceId });
+  const receipts = new Map();
+  const describe = session => ({ ...history.describe(session), ...(control ? { control: session.connected ? control.snapshot(session.groupId) : { mode: 'ended' } } : {}) });
+  const hosts = new Set(allowedHosts);
+  const meta = () => ({ apiVersion: 'v1', serviceId, serverInstanceId: instanceId });
+  const send = (res, status, value) => {
+    if (res.destroyed) return;
+    const body = JSON.stringify(value);
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(body);
+  };
+  const authorized = id => {
+    const s = history.get(id);
+    if (!groups.includes(s.groupId)) throw apiError('SESSION_NOT_FOUND', 'Session is unavailable', 404);
+    return s;
+  };
+  const server = http.createServer(async (req, res) => {
+    const controller = new AbortController();
+    res.on('close', () => controller.abort());
+    requests++;
+    try {
+      if (stopping) throw apiError('SERVICE_STOPPING', 'Service is stopping', 503);
+      if (requests > 32) throw apiError('CAPACITY_EXCEEDED', 'Too many requests', 429);
+      if (Date.now() - rateStart >= 1000) { rateStart = Date.now(); rateCount = 0; }
+      if (++rateCount > 100) throw apiError('RATE_LIMITED', 'Request rate exceeded', 429);
+      if (!hosts.has(req.headers.host) || req.headers.origin !== undefined) throw apiError('FORBIDDEN', 'Host or Origin is not allowed', 403);
+      if (!sameSecret(req.headers.authorization, `Bearer ${token}`)) throw apiError('UNAUTHENTICATED', 'API credentials required', 401);
+      if (!['GET', 'POST'].includes(req.method)) throw apiError('METHOD_NOT_ALLOWED', 'Unsupported method', 405);
+      if (req.method === 'GET' && (req.headers['transfer-encoding'] || (req.headers['content-length'] && req.headers['content-length'] !== '0'))) throw apiError('INVALID_ARGUMENT', 'GET body is not accepted');
+      if (req.url.length > 4096) throw apiError('INVALID_ARGUMENT', 'URL is too long');
+      const url = new URL(req.url, 'http://localhost');
+      let data;
+      if (req.method === 'POST') {
+        const acquire = /^\/api\/v1\/sessions\/([\w-]+)\/leases$/.exec(url.pathname);
+        const change = /^\/api\/v1\/leases\/([\w-]+)\/(renew|release)$/.exec(url.pathname);
+        const action = /^\/api\/v1\/sessions\/([\w-]+)\/(write|wait-for|exchange)$/.exec(url.pathname);
+        const cancel = /^\/api\/v1\/operations\/([\w-]+)\/cancel$/.exec(url.pathname);
+        if (!acquire && !change && !action && !cancel) throw apiError('METHOD_NOT_ALLOWED', 'Unsupported mutation endpoint', 405);
+        if ((acquire || change) && (!control || !controlGroups.length)) throw apiError('FORBIDDEN', 'Remote control is not authorized locally', 403);
+        if (action && action[2] !== 'wait-for' && !writeGroups.length) throw apiError('METHOD_NOT_ALLOWED', 'Remote writes are not authorized locally', 405);
+        if (url.search) throw apiError('INVALID_ARGUMENT', 'Mutation queries are not accepted');
+        if (req.headers['x-service-id'] !== serviceId || req.headers['x-server-instance-id'] !== instanceId) throw apiError('INSTANCE_CHANGED', 'Verify service and instance before changing control', 409);
+        const key = req.headers['idempotency-key'];
+        if (typeof key !== 'string' || !/^[\w-]{1,100}$/.test(key)) throw apiError('INVALID_ARGUMENT', 'Idempotency-Key is required');
+        const body = await jsonBody(req, action ? 524288 : 4096);
+        if (stopping || controller.signal.aborted) throw apiError('SERVICE_STOPPING', 'Request ended before acceptance', 503);
+        if (action) {
+          if (receipts.has(key)) throw apiError('IDEMPOTENCY_CONFLICT', 'Request key already used for lease control', 409);
+          const session = authorized(action[1]);
+          if (action[2] !== 'wait-for' && !writeGroups.includes(session.groupId)) throw apiError('FORBIDDEN', 'Group has no write authorization', 403);
+          data = operations.submit(session, action[2], body, key);
+        } else {
+        if (operations.requests.has(key)) throw apiError('IDEMPOTENCY_CONFLICT', 'Request key already used for an operation', 409);
+        const allowed = cancel ? [] : acquire ? ['controller', 'ttlMs'] : change[2] === 'renew' ? ['ttlMs'] : [];
+        if (Object.keys(body).some(key => !allowed.includes(key))) throw apiError('INVALID_ARGUMENT', 'Unknown lease field');
+        const signature = JSON.stringify([url.pathname, Object.keys(body).sort().map(key => [key, body[key]])]);
+        for (const [id, receipt] of receipts) if (performance.now() - receipt.time >= 600000) receipts.delete(id);
+        const previous = receipts.get(key);
+        if (previous) {
+          if (previous.signature !== signature) throw apiError('IDEMPOTENCY_CONFLICT', 'Request key was used with different input', 409);
+          data = previous.operationId ? operations.snapshot(operations.get(previous.operationId)) : previous.data;
+        } else {
+          if (receipts.size >= 1000) throw apiError('CAPACITY_EXCEEDED', 'Lease receipt retention is full', 429);
+          if (cancel) data = operations.cancel(cancel[1]);
+          else if (acquire) {
+            const session = authorized(acquire[1]);
+            if (!controlGroups.includes(session.groupId)) throw apiError('FORBIDDEN', 'Group is read-only', 403);
+            data = control.acquire(session.groupId, session.id, body, instanceId);
+          } else {
+            data = change[2] === 'renew' ? control.renew(change[1], instanceId, body.ttlMs) : control.release(change[1], instanceId);
+          }
+          receipts.set(key, { signature, ...(cancel ? { operationId: data.operationId } : { data }), time: performance.now() });
+        }
+        }
+      } else if (url.pathname === '/api/v1/capabilities') {
+        if (url.search) throw apiError('INVALID_ARGUMENT', 'Unknown query parameters');
+        data = { serviceId, serverInstanceId: instanceId, apiVersion: 'v1',
+          features: { read: true, control: controlGroups.length > 0, write: writeGroups.length > 0, operations: true, manage: false, logs: false, mcp: false },
+          controlGroups, writeGroups, operationLimits: OP_LIMITS, leaseLimits: { defaultTtlMs: 30000, maxTtlMs: 120000, receiptRetentionMs: 600000, receipts: 1000 },
+          views: ['raw', 'text'], encodings: ['utf8', 'ascii', 'gbk'], limits: { ...LIMITS, ...history.limits } };
+      } else if (url.pathname === '/api/v1/sessions') {
+        if (url.search) throw apiError('INVALID_ARGUMENT', 'Unknown query parameters');
+        history.prune();
+        data = [...history.sessions.values()].filter(s => groups.includes(s.groupId)).map(describe);
+      } else {
+        const operation = /^\/api\/v1\/operations\/([\w-]+)$/.exec(url.pathname);
+        const request = /^\/api\/v1\/requests\/([\w-]+)$/.exec(url.pathname);
+        if (operation || request) {
+          if (url.search) throw apiError('INVALID_ARGUMENT', 'Unknown operation query parameters');
+          if (operation) data = operations.snapshot(operations.get(operation[1]));
+          else data = operations.byRequest(request[1]);
+        } else {
+        const match = /^\/api\/v1\/sessions\/([\w-]+)(\/output)?$/.exec(url.pathname);
+        if (!match) throw apiError('NOT_FOUND', 'Unknown endpoint', 404);
+        const session = authorized(match[1]);
+        if (!match[2]) {
+          if (url.search) throw apiError('INVALID_ARGUMENT', 'Unknown query parameters');
+          data = describe(session);
+        } else {
+          const options = {};
+          for (const [key, value] of url.searchParams) {
+            if (Object.hasOwn(options, key)) throw apiError('INVALID_ARGUMENT', 'Duplicate query parameter');
+            Object.defineProperty(options, key, { value, enumerable: true });
+          }
+          if (options.cursor && !history.cursors.has(options.cursor)) throw apiError('CURSOR_INVALID', 'Cursor expired or belongs to a previous API instance');
+          data = await history.read(session.id, options, controller.signal);
+        }
+        }
+      }
+      send(res, 200, { ok: true, data, meta: meta() });
+    } catch (error) {
+      const status = error.status || 500;
+      send(res, status, { ok: false, error: { code: error.code && error.status ? error.code : 'INTERNAL_ERROR',
+        message: error.status ? error.message : 'Internal service error', retryable: false, details: error.status ? error.details : {} }, meta: meta() });
+    } finally { requests--; }
+  });
+  server.headersTimeout = 10000;
+  server.requestTimeout = 30000;
+  server.maxHeadersCount = 32;
+  return {
+    async start() {
+      history.cursors.clear();
+      try {
+        await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); }); });
+      } catch (error) { operations.stop(); throw error; }
+      const actualPort = server.address().port;
+      hosts.add(`127.0.0.1:${actualPort}`); hosts.add(`localhost:${actualPort}`);
+      return { endpoint: `http://127.0.0.1:${actualPort}/api/v1`, ...meta() };
+    },
+    async stop() {
+      stopping = true; operations.stop(); history.cancelReads(); control?.releaseOwner(instanceId);
+      await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    },
+    server, meta, operations
+  };
+}
+module.exports = { createApiServer };

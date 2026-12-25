@@ -1,0 +1,88 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID, randomBytes } = require('node:crypto');
+const { SerialHistory } = require('../serial/serial-history');
+const { createApiServer } = require('./api-server');
+const { apiError, integer } = require('./api-contract');
+
+function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGroups, getControl = () => null, getSessions = () => [] }) {
+  const history = new SerialHistory();
+  const identityPath = path.join(userData, 'remote-api-identity.json');
+  let identity, api, status = { enabled: false }, changing = false, generation = 0;
+  function assertLocal(event) {
+    if (event.sender !== getWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) throw apiError('FORBIDDEN', 'Main window access required', 403);
+  }
+  function storageReady() {
+    if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw apiError('SECURE_STORAGE_UNAVAILABLE', 'OS credential encryption is unavailable; API remains disabled');
+  }
+  function loadIdentity() {
+    storageReady();
+    if (identity) return identity;
+    if (fs.existsSync(identityPath)) {
+      const stored = JSON.parse(fs.readFileSync(identityPath, 'utf8'));
+      const token = safeStorage.decryptString(Buffer.from(stored.encryptedToken, 'base64'));
+      if (typeof stored.serviceId !== 'string' || !/^[\w-]{1,80}$/.test(stored.serviceId) || !/^[a-f0-9]{64}$/.test(token)) throw apiError('INVALID_IDENTITY', 'Repair the API identity file locally before enabling');
+      identity = { serviceId: stored.serviceId, token };
+    } else {
+      const token = randomBytes(32).toString('hex');
+      const serviceId = randomUUID();
+      fs.writeFileSync(identityPath, JSON.stringify({ serviceId, encryptedToken: safeStorage.encryptString(token).toString('base64') }), { flag: 'wx', mode: 0o600 });
+      identity = { serviceId, token };
+    }
+    return identity;
+  }
+  ipcMain.handle('remote-api-status', event => {
+    assertLocal(event);
+    return { ...status, groups: getGroups().map(g => ({ id: g.id, name: g.name || g.title || g.id })),
+      sessions: getSessions().filter(s => s.port?.isOpen && !s.cleanupComplete).map(s => ({
+        groupId: s.groupId, sessionId: s.remoteSessionId, portPath: s.portPath, control: getControl()?.snapshot(s.groupId) })) };
+  });
+  ipcMain.handle('remote-api-token', event => { assertLocal(event); return loadIdentity(); });
+  ipcMain.handle('remote-api-rotate-token', event => {
+    assertLocal(event);
+    if (api || changing) throw apiError('BUSY', 'Disable the API before replacing credentials', 409);
+    const current = loadIdentity();
+    const token = randomBytes(32).toString('hex');
+    fs.writeFileSync(identityPath, JSON.stringify({ serviceId: current.serviceId, encryptedToken: safeStorage.encryptString(token).toString('base64') }), { mode: 0o600 });
+    identity = { serviceId: current.serviceId, token };
+    return { serviceId: identity.serviceId };
+  });
+  ipcMain.handle('remote-api-start', async (event, options = {}) => {
+    assertLocal(event);
+    if (changing || api) throw apiError('BUSY', 'Disable the existing API before reconfiguring', 409);
+    changing = true;
+    const startedGeneration = generation;
+    try {
+      const known = new Set(getGroups().map(g => g.id));
+      if (!Array.isArray(options.groups) || !options.groups.length || options.groups.some(g => !known.has(g))) throw apiError('INVALID_ARGUMENT', 'Select existing serial groups');
+      const port = integer(options.port, 17321, 1024, 65535, 'port');
+      const forwardedPort = integer(options.forwardedPort, 17322, 1024, 65535, 'forwardedPort');
+      const { serviceId, token } = loadIdentity();
+      if (options.controlGroups !== undefined && (!Array.isArray(options.controlGroups) || options.controlGroups.some(g => !options.groups.includes(g)))) throw apiError('INVALID_ARGUMENT', 'Control groups must be readable groups');
+      if (options.writeGroups !== undefined && (!Array.isArray(options.writeGroups) || options.writeGroups.some(g => !(options.controlGroups || []).includes(g)))) throw apiError('INVALID_ARGUMENT', 'Write groups must have control authorization');
+      const next = createApiServer({ history, serviceId, token, groups: [...new Set(options.groups)], port,
+        control: getControl(), controlGroups: options.controlGroups || [], writeGroups: options.writeGroups || [],
+        allowedHosts: [`127.0.0.1:${forwardedPort}`, `localhost:${forwardedPort}`] });
+      const started = await next.start();
+      if (startedGeneration !== generation) { await next.stop(); throw apiError('SERVICE_STOPPING', 'API startup was cancelled', 503); }
+      api = next;
+      status = { enabled: true, ...started, authorizedGroups: [...options.groups], controlGroups: [...(options.controlGroups || [])], writeGroups: [...(options.writeGroups || [])], forwardedPort };
+      return status;
+    } finally { changing = false; }
+  });
+  async function stop() {
+    generation++;
+    if (api) { const current = api; api = null; await current.stop(); }
+    status = { enabled: false };
+  }
+  ipcMain.handle('remote-api-stop', async event => {
+    assertLocal(event);
+    if (changing) throw apiError('BUSY', 'API settings are changing', 409);
+    changing = true;
+    try { await stop(); return status; } finally { changing = false; }
+  });
+  return { history, stop };
+}
+module.exports = { createRemoteService };
