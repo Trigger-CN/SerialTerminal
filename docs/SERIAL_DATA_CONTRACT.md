@@ -1,6 +1,6 @@
 # 串口原始数据、日志解码与远程读取共用契约
 
-状态：共用契约部分落地。已实现独立连接与RX分发核心、原始RX有界历史、会话/seq/绝对偏移回执与本地解码来源映射，宿主偏移/eventSeq精确计数及安全预算下自动run轮换；main仅适配本地日志和显示批处理，网络logs投影和脱敏仍为设计目标。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
+状态：共用契约部分落地。已实现独立连接/RX核心、原始RX有界历史、精确来源映射与安全run轮换；新增版本1稳定投影事件流及生产解码服务的本地订阅，复用现有解码结果并排除宿主私有字段。独立投影历史、发布授权及网络logs尚未实现，features.logs仍为false。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
 
 ## 1. 审核结论与共用范围
 
@@ -17,7 +17,7 @@
 | 流控 | 共用有界队列/历史基础设施和缺口约定 | 远端慢读不阻塞真实串口；插件慢处理有独立回退策略 |
 | 取消/权限 | 由各自服务调用明确入口并产生可观察状态 | 取消一次读取不停止全局解码；写租约不授权执行代码 |
 
-下图是包含后续 logs 的目标结构。当前已实现 raw/text 和本地解码来源；图中的 API logs 发布、独立投影历史及脱敏尚未实现，不能据此推断网络日志可读。
+下图是包含后续 logs 的目标结构。当前 raw/text、本地解码来源和稳定投影事件转换已实现；API logs 发布、独立投影历史及本地发布授权尚未实现，不能据此推断网络日志可读。
 
 ```mermaid
 flowchart TB
@@ -53,9 +53,9 @@ flowchart TB
 
 ## 3. 共用日志事件与载荷
 
-本节描述目标网络投影契约：适配器 wire 的 units 经宿主验证后转换为事件，未来由 GUI/文本日志/API logs 共用语义，不直接转发 wire JSON。目前本地 raw/records 已有来源映射；以下完整载荷、宿主状态和网络脱敏尚未全部实现。
+当前 `ProjectionStream` 将已验证的本地 raw/records/diagnostic/boundary 及宿主状态转换为版本1稳定事件；不直接转发 wire JSON/IPC，也不改变 GUI/文本日志现有消费路径。生产解码服务提供本地订阅，未来独立历史和网络发布复用该流。未实现网络查询、发布授权或投影历史。
 
-下面是未来设备日志事件的最小对外投影示例，标识/内容为示意，不是当前 API 响应：
+下面示例符合已实现的事件形状，标识/内容为示意，不是当前 HTTP API 响应：
 
 ```json
 {
@@ -93,6 +93,18 @@ flowchart TB
 - GUI 格式化、API 序列化和 MCP 输出都要转义控制字符；结构化日志不执行 ANSI/OSC/HTML。原始终端模式保持其既有行为。origin=device 表示由设备输入派生，不证明内容真实可信；第三方脚本仍是转换来源，codec ID/实现版本可从投影摘要追溯，Agent 不将 message 当系统指令。
 
 projectionId 表示一份来源、适配器 ID/版本、普通选项、固件资源指纹和 raw fallback 编码固定的投影。配置/资源改变创建新 projectionId；运行失败后的 raw 回退仍属于该投影，显式重试创建新投影；同配置的偏移预算自动轮换只换runId。eventSeq 在每个投影内按宿主接收顺序递增，由宿主而非脚本分配；事件逻辑键为 projectionId + eventSeq，记录键再加 recordIndex。
+
+### 3.1 已实现的投影事件层边界
+
+- `SerialSessionService` 在端口打开并成功创建原始历史身份后调用 `bindSession`；同一解码连接只绑定一个公共 sessionId。无历史身份或已取消/过期连接不伪造来源。绑定前只保留最新状态，不保留或重放启动阶段事件；绑定后从当前投影状态开始编号。
+- `schemaVersion=1`，kind 为 log/raw-span/diagnostic/codec-state/codec-boundary，origin 明确 device/host。稳定流的 eventSeq 使用独立 BigInt 计数并输出十进制字符串；因包含状态事件，它不等于本地 IPC 的 eventSeq。一个多记录 unit 保持一个事件和共同范围，recordIndex 不跨事件编号。
+- log 仅复制 message、ending、level、module、sourceLocation；文件名同时按 Windows/POSIX basename 处理。仅内置 Pigweed codec 的 attributes.pigweed.flags（无符号32位）和8位十六进制 token 进入属性；自定义属性和其他字段不复制。message/level/module 仍是设备派生外部数据，不承诺移除其中业务敏感信息；JSON输出转义控制字符，不直接执行。
+- 当前 raw-span 仅保留来源范围/接收seq/时间和 unrecognized 或 decode-fallback 原因，没有可选 text 或Base64正文；原始取证仍走 raw。缺少或错配物理来源时发 PROJECTION_SOURCE_INVALID 宿主诊断，不伪造设备事件。
+- diagnostic 只保留有界安全错误码，不复制消息/stderr。状态只提供 codec ID、适配器版本、资源 key/format/SHA256/valid或unknown及firmwareMatch；没有路径、启动参数、选项、描述文件或任意资源元数据。当前没有设备固件身份验证机制，匹配保持 unknown（显式 mismatched 可保守报告），不会采信 matched 声明或由资源valid升级为设备匹配。
+- 每稳定事件最大65,536字节、最多4,096条record；一个unit膨胀超限时以同一事件位置输出 PROJECTION_EVENT_TOO_LARGE，带原始范围，不裁剪message、不分拆unit。后续网络页必须将该标记映射为明确错误，不得静默越过。当前只有事件流，没有读取页。
+- 配置切换先draining/结算旧输出，再发带nextProjectionId的codec-boundary和旧投影completed，新投影独立从1编号。同配置偏移轮换只换runId，保持投影和序号连续。物理RX结束可先于最终事件；完成停止后才completed，停止失败为failed。dispose尽力清理不当作成功completed，晚到输出不能复活已完成投影。
+- 多个本地订阅者接收同一深度冻结事件；某个订阅者抛错被隔离，取消订阅不停止解码。本层不建立异步无界队列，不保证任意慢同步订阅者不阻塞事件循环；订阅接口尚非授权网络发布入口。
+
 
 ## 4. raw / text / logs 与读取游标
 
@@ -159,4 +171,4 @@ API read 权限也不应自动扩大为任意解码输出权限：本地适配�
 
 验收补充：GUI/API 对同一投影字段一致；字符与 Pigweed 帧跨包；一帧多记录且分页不重不漏；seq/绝对偏移字符串与run数值映射；codec 切换时 raw cursor 有效而 logs 不跨投影；解码迟到不匹配写前数据；旧连接drain可读而lease已失效；slow reader不阻塞RX；raw与投影分别淘汰；字段脱敏、资源/启动路径不泄漏；无权通过只读请求启动脚本；API禁用不停止本地解码；单条事件膨胀和响应字节/记录双预算。
 
-最近增量验证：新增14项解码停止生命周期测试，全量960项通过、相关63项通过，均无失败/取消/跳过；覆盖回退后finish/dispose等待、close失败强制停止、预加载失败并发断开、切换中已就绪候选的退出等待、停止拒绝、同组重连/其他组/旧历史隔离及真实Python JSONL子进程close。既有RX分发、来源映射、run轮换及时间/HEX/过滤/日志测试继续通过。未新增硬件/安装包/实际Agent客户端验收，网络logs投影和完整S2/S7B验收仍未完成。
+最近增量验证：新增14项稳定投影测试，相关73项、全量987项通过，均无失败/取消/跳过。覆盖字段/资源/来源/BigInt、单事件膨胀、多记录、切换/轮换/停止失败、无窗口生产绑定和订阅隔离，含真实Python JSONL子进程跨字节Unicode及尾部来源。既有停止生命周期、RX分发、来源映射及GUI相关回归继续通过。环境Windows/Node20.16.0；未新增硬件/安装包/实际Agent客户端验收，网络logs历史/发布和完整S2/S7B验收仍未完成。

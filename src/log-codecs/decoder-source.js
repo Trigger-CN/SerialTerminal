@@ -63,6 +63,7 @@ class DecoderSource {
               const message = this.closed ? 'Serial source has ended' : 'Target decoder exited before activation';
               throw codecError(code, message);
             }
+            this.state = 'draining'; this.report();
             this.switchBoundary = task.boundary;
             try { await this.finishWorker('switch'); }
             finally { this.switchBoundary = null; }
@@ -72,14 +73,15 @@ class DecoderSource {
               if (!this.disposed && !this.closed) this.fallback(codecError(code, message));
               throw codecError(code, message);
             }
-            this.emit([{ kind: 'boundary', receivedAt: Date.now(), sourceRange: { start: String(this.committed), end: String(this.committed) } }]);
+            const nextProjectionId = randomUUID();
+            this.emit([{ kind: 'boundary', reason: 'switch', nextProjectionId, receivedAt: Date.now(), sourceRange: { start: String(this.committed), end: String(this.committed) } }]);
             this.worker = task.next;
             this.preloading.delete(task.next);
             this.codecId = task.prepared.config.codecId;
             this.prepared = task.prepared;
             this.runBytes = 0;
             this.base = this.committed;
-            this.projectionId = randomUUID();
+            this.projectionId = nextProjectionId;
             this.eventSeq = 0n;
             if (this.worker) this.worker.on('failed', error => { if (this.worker === task.next) this.fallback(error); });
             this.state = 'ready';
@@ -88,6 +90,7 @@ class DecoderSource {
           } catch (error) {
             try { await this.stopWorker(task.next); }
             catch (stopError) { error = stopError; }
+            if (this.stopError && !this.disposed) { this.state = 'failed'; this.report(); }
             task.reject(error);
           }
         } else if (task.type === 'idle') {
@@ -106,7 +109,7 @@ class DecoderSource {
               this.report();
             }
             task.resolve();
-          } catch (error) { task.reject(error); }
+          } catch (error) { if (!this.disposed) { this.state = 'failed'; this.report(); } task.reject(error); }
         } else if (task.type === 'barrier') task.resolve();
       }
     } finally {
@@ -255,16 +258,16 @@ class DecoderSource {
       first.start = end;
     }
   }
-  commitRaw(end) {
+  commitRaw(end, reason) {
     if (end <= this.committed) return;
-    this.emit(this.rawEvents(this.committed, end));
+    this.emit(this.rawEvents(this.committed, end).map(event => reason ? { ...event, reason } : event));
     this.release(end);
   }
   emit(events) {
     if (!events.length || this.disposed) return;
     this.onEvents(events.map(event => ({ ...event, projectionId: this.projectionId, runId: this.worker?.runId || null, eventSeq: String(++this.eventSeq), codecId: this.codecId })));
   }
-  report(extra = {}) { this.onState({ codecId: this.codecId, state: this.state, projectionId: this.projectionId, ...extra }); }
+  report(extra = {}) { this.onState({ codecId: this.codecId, state: this.state, projectionId: this.projectionId, runId: this.worker?.runId || null, ...extra }); }
   fallback(error) {
     if (this.disposed) return;
     this.stopWorker(this.worker);
@@ -276,7 +279,7 @@ class DecoderSource {
     const end = this.switchBoundary ?? this.queue.find(task => task.type === 'switch')?.boundary ?? this.received;
     this.queue = this.queue.filter(task => task.type !== 'idle' && (task.type !== 'data' || task.entry.end > end));
     this.queueBytes = this.queue.reduce((total, task) => total + (task.type === 'data' ? task.entry.bytes.length : 0), 0);
-    this.commitRaw(end);
+    this.commitRaw(end, 'decode-fallback');
     this.state = 'fallback';
     this.report({ error: error.message });
   }
@@ -288,6 +291,7 @@ class DecoderSource {
     if (this.finishPromise) return this.finishPromise;
     if (this.disposed) return this.disposePromise || Promise.resolve();
     this.closed = true;
+    this.state = 'draining'; this.report();
     clearInterval(this.idleTimer);
     const preloading = Array.from(this.preloading);
     this.finishPromise = (async () => {

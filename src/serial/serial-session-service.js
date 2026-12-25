@@ -142,6 +142,7 @@ class SerialSessionService {
           } catch (historyError) {
             this.onWarning(historyError);
           }
+          if (session.remoteSessionId) this.decoder.bindSession?.(groupId, connectionSessionId, session.remoteSessionId);
           this.onConnected(session, options);
           resolve({ ok: true, sessionId: connectionSessionId, groupId });
         });

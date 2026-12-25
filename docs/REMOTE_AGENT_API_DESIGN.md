@@ -1,6 +1,6 @@
 # SerialTerminal API + CLI/MCP 远程 Agent 接入设计
 
-状态核对基线：`874b8a0` 后的 S6 审计增量。回环 API、CLI 读写/租约/操作恢复、有界内存审计、Node 便携分发及本地 stdio MCP 已实现，见[使用说明](REMOTE_AGENT_USAGE.md)。用户已通过 Linux 反向 SSH 物理串口读取及持续观测；完整 M1–M3 验收仍未通过。本文同时保留标明为后续的设计；完成状态以[开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)为准。网络 logs 和免运行时原生 CLI 尚未实现。
+状态核对基线：`ed6ebf1` 后的S7B稳定投影增量。回环API、CLI读写/租约/操作恢复、有界内存审计、Node便携分发及本地stdio MCP已实现，见[使用说明](REMOTE_AGENT_USAGE.md)。稳定投影事件层已接生产解码服务，独立历史/发布授权/网络logs仍待完成。用户已通过Linux反向SSH物理串口读取及持续观测；完整M1–M3/L1验收仍未通过。本文保留标明为后续的设计；状态以[开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)为准，免运行时原生CLI尚未实现。
 
 ## 1. 目标与结论
 
@@ -36,7 +36,7 @@ MCP 不替代 API，SSH 不替代应用权限。暂不做虚拟 COM 驱动、远
 | `src/remote/audit-journal.js` / `AuditJournal` | 独立有界事件、单调保留期、分页及实例内检查点 | 只保存允许列表元数据；无磁盘持久化或跨实例恢复 |
 | `main.js` / `serialService`、`queueSerialOutput` | 注入端口工厂，适配原始文件日志、吞吐历史、显示批处理及 IPC | 消费核心提供的时间/来源；不在显示队列重复编号或解码 |
 | `src/serial/serial-port-claims.js`、`serial-codec.js` | 分组端口互斥及 Text/Hex/编码/换行校验 | 继续复用现有逻辑，不另开端口或第二套发送编码 |
-| `src/log-codecs/decoder-source.js` | 本地来源映射、精确范围、run 轮换及进程退出等待 | 稳定网络投影、有界 logs 历史/脱敏仍待实现 |
+| `src/log-codecs/decoder-source.js` / `projection-stream.js` | 精确来源、run轮换/退出等待，以及版本1稳定事件流/字段投影 | 本地订阅已接生产来源；独立logs历史、发布授权与网络读取待实现 |
 | `src/remote/api-server.js`、`electron-service.js`、`panel.js` | 回环 HTTP、认证/组授权、safeStorage 和 GUI 开关/接管 | 默认关闭；不提供 manage、脚本/Shell 或任意 IPC |
 | `src/remote/api-client.js`、`target-config.js`、`mcp-*.js`、`cli/st.js` | A 的目标配置、身份核对、CLI 和本地 stdio | 不管理 SSH，不自动选会话或重放未知变更 |
 | `renderer.js` / `sendSerialRequest`、`serial-output-bytes` | 统一发送入口及既有显示/图表管线 | 远程历史不依赖焦点/活动页；高权限 renderer 不向网络开放 |
@@ -323,7 +323,7 @@ CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 targ
 
 ### 5.3 与日志解码共享的读取层
 
-当前原始接收与范围/时间索引由 SerialSessionService/SerialHistory 生成，本地 DecoderSource 接收同一来源回执；不会从 renderer/屏幕取历史。插件 committed 是 run 内提交前缀，不是 API cursor。稳定投影事件、独立投影历史及网络发布/脱敏仍是 S7B 目标；不得据本地事件存在推断 logs 可读。日志配置切换不改变物理 session 或 raw cursor。完整共用契约见 `SERIAL_DATA_CONTRACT.md`。
+当前原始接收与范围/时间索引由SerialSessionService/SerialHistory生成，DecoderSource接收同一来源回执；不会从renderer/屏幕取历史。插件committed是run内提交前缀，不是API cursor。ProjectionStream已建立稳定事件/字段投影及本地订阅；独立投影历史、发布授权/策略与网络读取仍是S7B剩余任务，不得据本地事件存在推断logs可读。配置切换不改变物理session或raw cursor；完整契约见 `SERIAL_DATA_CONTRACT.md`。
 
 ## 6. 写权限、人工接管与自动发送
 
@@ -603,7 +603,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 解码故障回退后也保留旧进程退出等待；finish和同组重连不能越过该收尾。优雅close失败后强制停止，若停止仍失败则明确拒绝finish/切换，由核心原错误通道报告并阻止同组重连，不误报completed；原始历史及其他组不等待该组解码器。该状态属于B本地生命周期，未新增远程管理或日志投影接口。
 
-当前SerialHistory在解码前编号，并向本地DecoderSource传入冻结的session/seq/偏移/时间回执。raw/records带sourceSessionId/sourceSeqRange；宿主绝对范围和eventSeq使用BigInt并序列化为十进制字符串。插件run用安全number，在输入预算耗尽后继续feed前同配置自动轮换；旧finish完整结算，新run从0映射到连续绝对边界，保持原始session/cursor、projectionId与eventSeq。插件帧状态不迁移；失败按既有边界回退原字节。DecoderSource.retained只保留解码未提交输入，不能作API历史；内部事件（含run-boundary）仍不是稳定网络schema，投影历史和网络脱敏待实现。GUI drain/ack不代表远程读取或持久化确认。
+当前SerialHistory在解码前编号并传冻结来源回执，DecoderSource保持绝对BigInt与安全run映射、轮换/退出等待。新增ProjectionStream把已有输出和状态转换为版本1稳定事件（含独立精确eventSeq），生产服务在history.open后绑定公共session并供本地订阅；不增开解码进程。字段允许列表、跨平台basename、资源摘要和显式超大事件标记已实现；无诊断正文/启动路径，自定义属性不发布，firmwareMatch不由资源valid升级。切换完成旧投影并带后继ID，run轮换保持投影，停止失败不completed。raw-span当前仅来源无正文；GUI/文本日志仍沿原路径。独立投影历史、发布授权/策略及HTTP/CLI/MCP logs尚未实现，features.logs仍false；详细事件边界见 `SERIAL_DATA_CONTRACT.md` 第3.1节。GUI drain/ack不是远程或持久化确认。
 
 ## 13. 实施顺序与验收
 
@@ -634,7 +634,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 如启用 logs，另验证 GUI/API 载荷一致、一帧多记录与事件分页、raw/text/logs 各自游标和缺口、解码切换/崩溃、断开后 drain、资源路径与属性脱敏，以及只读请求不会启动或变更脚本。不可把已有 API 验收或 Pigweed 样例解码视为这些扩展已通过。
 
-最新源码回归为 Windows/Node20.16.0 下 **973 项通过，0 失败/取消/跳过**；本次新增 13 项审计测试，相关 56 项通过，覆盖预算/缺口、字段排除/组隔离、写入晚到证据、实例和关闭边界，隔离解包 CLI/MCP 查询通过。既有解码/RX/来源回归继续通过；此前模拟设备 Electron 冒烟不是本次新增硬件证据。用户已确认单目标 Linux 反向 SSH 读取 COM8/921600 及持续观测；未记录 Node 版本/时长/吞吐，不代表全部真实串口、故障或平台验收。
+最新源码回归为Windows/Node20.16.0下 **987项通过，0失败/取消/跳过**；本次新增14项稳定投影测试，相关73项通过，包含真实Python JSONL子进程和无窗口生产服务绑定、字段/来源/预算/生命周期。既有审计、操作、CLI/MCP和GUI相关回归继续通过；这不是网络logs或新硬件证据。用户已确认Linux反向SSH读取COM8/921600及持续观测；未记录Node版本/时长/吞吐，不代表全部真实串口、故障或平台验收。
 
 ## 14. 已决策与待完成项
 
@@ -642,7 +642,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 待完成内容分开跟踪：
 
-- **剩余代码**：可选 S7B 网络 logs 发布、独立投影历史/分页及脱敏。有界内存审计及 API/CLI/MCP 查询已实现；磁盘归档、多主体 ACL、免运行时 CLI 和远程 manage 按需后置。
+- **剩余代码**：S7B独立投影历史/分页、发布授权/策略与网络logs读取，稳定事件层已实现。审计API/CLI/MCP查询已实现；磁盘归档、多主体ACL、免运行时CLI和远程manage按需后置。
 - **实机验收**：两个真实服务路由、错误目标、SSH/设备故障、受控写入/接管与完整 GUI/高吞吐。
 - **Agent/交付验收**：选定实际 MCP 客户端；Node >=22.12、Windows/Linux 目标平台和 B 桌面安装包。
 - **后续调优依据**：真实吞吐和慢读结果；在明确设备/指令上验证响应条件，设备业务成功规则不硬编码到通用 API。

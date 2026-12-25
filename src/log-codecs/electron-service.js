@@ -6,6 +6,7 @@ const { DecoderSource } = require('./decoder-source');
 const { normalizeReceiveCodec, PIGWEED_CODEC_ID } = require('./config');
 const { prepareDecoder, readManifest, codecError } = require('./external-decoder');
 const { decodeFile } = require('./offline');
+const { ProjectionStream } = require('./projection-stream');
 
 async function assertExportTarget(outputPath, protectedPaths) {
   const outputKey = path.resolve(outputPath).toLowerCase();
@@ -29,8 +30,13 @@ async function commitTemporaryOutput(temporaryPath, outputPath) {
   }
   await fs.promises.unlink(temporaryPath);
 }
-function createLogCodecService({ ipcMain, dialog, getWindow, builtinDirectory, getGroupConfig, saveGroupConfig }) {
-  const connections = new Map();
+function createLogCodecService({ ipcMain, dialog, getWindow, builtinDirectory, getGroupConfig, saveGroupConfig, onProjectionError = () => {} }) {
+  const connections = new Map(), projectionListeners = new Set();
+  const publish = event => {
+    for (const listener of [...projectionListeners]) {
+      try { listener(event); } catch (error) { onProjectionError(error); }
+    }
+  };
   const approvals = new Set();
   const selections = new Map();
   const acknowledgements = new Map();
@@ -55,11 +61,13 @@ function createLogCodecService({ ipcMain, dialog, getWindow, builtinDirectory, g
   }
   function createConnection(groupId, sessionId) {
     const connection = { groupId, sessionId, state: { state: 'ready', codecId: 'plain' } };
+    connection.projection = new ProjectionStream({ onEvent: publish });
     connection.source = new DecoderSource({
-      onEvents: events => emit('serial-decoded-output', { groupId, sessionId, events }),
+      onEvents: events => { connection.projection.accept(events); emit('serial-decoded-output', { groupId, sessionId, events }); },
       onState: state => {
         if (state.projectionId !== connection.state.projectionId) connection.state = {};
         connection.state = { ...connection.state, ...state };
+        connection.projection.state({ ...connection.state, prepared: connection.source.prepared });
         emit('serial-decoder-state', { groupId, sessionId, ...connection.state });
       }
     });
@@ -174,6 +182,11 @@ function createLogCodecService({ ipcMain, dialog, getWindow, builtinDirectory, g
   });
   return {
     start, finish, prepare,
+    bindSession(groupId, sessionId, remoteSessionId) {
+      const connection = connections.get(groupId);
+      if (connection?.sessionId === sessionId) connection.projection.bind(remoteSessionId);
+    },
+    subscribeProjections(listener) { projectionListeners.add(listener); return () => projectionListeners.delete(listener); },
     async drain() {
       await Promise.all(Array.from(connections.values(), connection => finish(connection.groupId, connection.sessionId)));
     },
@@ -185,6 +198,7 @@ function createLogCodecService({ ipcMain, dialog, getWindow, builtinDirectory, g
       for (const job of offlineJobs.values()) { job.cancelled = true; job.cancel?.(); }
       for (const connection of connections.values()) connection.source.dispose();
       connections.clear();
+      projectionListeners.clear();
       for (const resolve of acknowledgements.values()) resolve();
     }
   };
