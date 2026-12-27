@@ -136,6 +136,41 @@ test('credentials set saves without API access and returns no secrets; requires 
   await assert.rejects(run(['--config', config, '--target', 'lab', 'mcp', 'serve', '--stdio', '--token-stdin']), { code: 'INVALID_ARGUMENT' });
 });
 
+test('--settoken persists the explicit target without stdin or network and never echoes it', async t => {
+  const dir = directory(t), config = configAt(dir);
+  const args = ['--config', config, '--target', 'lab', '--settoken', TOKEN, '--json'];
+  const result = await childResult(args);
+  assert.equal(result.code, 0, result.stderr); assert.equal(JSON.parse(result.stdout).data.saved, true);
+  assert(!result.stdout.includes(TOKEN)); assert(!result.stderr.includes(TOKEN)); assert.match(result.stderr, /shell history/);
+  const file = path.join(dir, 'lab.credential.json');
+  assert.equal(readCredential(file, 'lab', 'credential-test'), TOKEN);
+  const existing = await childResult(args);
+  assert.equal(existing.code, 3); assert(!existing.stderr.includes(TOKEN));
+  const otherConfig = configAt(dir, { tokenFile: 'other.credential.json' });
+  const explicit = await childResult(['--config', otherConfig, '--target', 'lab', 'credentials', 'set', '--settoken', TOKEN]);
+  assert.equal(explicit.code, 0, explicit.stderr);
+  assert.equal(readCredential(path.join(dir, 'other.credential.json'), 'lab', 'credential-test'), TOKEN);
+});
+
+test('--settoken rejects conflicts and malformed arguments without disclosing token values', async t => {
+  const dir = directory(t), config = configAt(dir), base = ['--config', config, '--target', 'lab'];
+  for (const args of [
+    [...base, '--settoken'], [...base, '--settoken', TOKEN, '--settoken', TOKEN],
+    [...base, '--settoken=' + TOKEN], [...base, '--settoken', TOKEN, '--token-stdin'],
+    [...base, '--settoken', TOKEN, '--help'], [...base, '--settoken', TOKEN, 'check'],
+    [...base, '--settoken', TOKEN, 'mcp', 'serve', '--stdio'],
+    [...base, '--settoken', TOKEN + '\n'], ['--config', config, '--settoken', TOKEN]
+  ]) {
+    const result = await childResult(args);
+    assert.notEqual(result.code, 0); assert.equal(result.stdout, '');
+    assert(!result.stderr.includes(TOKEN), result.stderr);
+    assert.equal(fs.existsSync(path.join(dir, 'lab.credential.json')), false);
+  }
+  configAt(dir, { tokenEnv: 'LAB_TOKEN' });
+  const envTarget = await childResult([...base, '--settoken', TOKEN]);
+  assert.equal(envTarget.code, 2); assert(!envTarget.stderr.includes(TOKEN));
+});
+
 test('temporary stdin overrides only this CLI call, does not save, and file credentials work in MCP', { timeout: 20000 }, async t => {
   const dir = directory(t), history = new SerialHistory(); history.open({ groupId: 'a', portPath: 'COM8' });
   const api = createApiServer({ history, token: TOKEN, serviceId: 'credential-test', groups: ['a'], port: 0 });

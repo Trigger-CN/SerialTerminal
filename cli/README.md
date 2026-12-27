@@ -81,7 +81,13 @@ node cli/st.js --config targets.json --target lab credentials set --json
 
 隐藏输入后回车即可。文件路径相对targets.json目录；set只新建、不覆盖、不联网。文件未加密，先设置当前用户专属权限后写入，CLI/MCP均检查权限并核对文件内target/serviceId。父目录应已存在且由自己控制；Windows依赖自带PowerShell设置/验证ACL，失败不降级。之后check和MCP无需父进程继承令牌变量。轮换请改用新文件名，不自动覆盖旧文件；真实文件不可入Git/上传/打包。
 
-仅本次不保存，可在普通CLI命令加 `--token-stdin`；交互隐藏输入回车，管道读至EOF，只接受单行。也可对credentials set显式加该标志从管道保存。不要把令牌作为参数或Shell命令字面量；MCP禁止此标志，协议stdin不能用于凭据输入。旧归档无此能力，先确认构建来源。
+也支持直接参数快捷设置：
+
+```sh
+node cli/st.js --config targets.json --target lab --settoken TOKEN --json
+```
+
+它复用上述tokenFile新建规则，只保存不联网；不能和其他命令或--token-stdin混用。**TOKEN作为参数可能被Shell历史和进程列表记录**，程序不会回显但无法消除该风险。更安全的隐藏输入方式仍是credentials set；仅本次不保存可对普通CLI用--token-stdin（终端隐藏输入或管道至EOF）。MCP协议stdin不能用于凭据，--settoken必须在启动MCP前独立执行。旧归档无此能力，先确认构建来源。
 
 ## 4. 两条命令完成首次测试
 

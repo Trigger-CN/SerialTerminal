@@ -91,6 +91,14 @@ node cli/st.js --config targets.json --target lab check --json
 
 `credentials set` 要求显式--target，不能只依赖defaultTarget。保存前stderr提示**未加密明文**；stdout只返回target/saved/encrypted，不含令牌或路径。目标文件的父目录应已存在且由自己控制；先独占创建空文件，限制权限后才写入。POSIX要求当前用户所有、无group/other权限（创建0600）；Windows使用系统自带PowerShell设置/验证当前用户专属受保护ACL，失败即拒绝，不降级或请求管理员权限。读取时也检查；符号链接/多硬链接拒绝。管理员/root仍可能访问，文件权限不等于加密。
 
+也可按参数直接设置，不需要输入提示或credentials set子命令：
+
+```sh
+node cli/st.js --config targets.json --target lab --settoken TOKEN --json
+```
+
+TOKEN替换为令牌。该入口与credentials set使用相同文件/权限/不覆盖规则，要求显式--target和tokenFile配置；只保存、不联网，不是本次请求的临时令牌。也可写成 `credentials set --settoken TOKEN`。不能与其他命令、--token-stdin或--help混用，选项和值用空格分隔。**直接参数可能出现在Shell历史和系统进程列表中**；程序会警告但不会回显令牌，无法替你消除系统级暴露，优先选隐藏输入或管道。
+
 文件格式如下，可由AI端按同一格式写入受限文件；占位值不能用于真实认证：
 
 ```json
@@ -99,7 +107,7 @@ node cli/st.js --config targets.json --target lab check --json
 
 文件最多16KiB，令牌为1–4096字节的单行bearer字符（字母数字及 `._~+/=-`）。target与预期serviceId必须相符；改别名/服务身份要另建对应文件，不能自动重新信任。文件缺失、不可读、权限过宽、内容无效均明确失败，不打印内容。现有文件绝不覆盖；轮换时配置一个新文件名再执行set，核对后由自己处理旧文件。失败可能留下空/不完整新文件，不自动删除或覆盖重试。
 
-非交互输入须显式使用 `--token-stdin`，读取至EOF；只允许末尾一个LF或CRLF，不接受多行。已有环境变量可在Bash中通过内建printf传给set，不把真实值写成命令字面量：
+不使用--settoken时，非交互输入须显式--token-stdin，读取至EOF；只允许末尾一个LF或CRLF，不接受多行。已有环境变量可在Bash中通过内建printf传给set，避免真实值进入进程参数：
 
 ```sh
 printf '%s' "$SERIALTERMINAL_LAB_TOKEN" | node cli/st.js --config targets.json --target lab credentials set --token-stdin --json
@@ -113,7 +121,7 @@ printf '%s' "$SERIALTERMINAL_LAB_TOKEN" | node cli/st.js --config targets.json -
 node cli/st.js --config targets.json --target lab check --token-stdin --json
 ```
 
-目标仍须有合法的tokenEnv/tokenFile二选一引用。`mcp serve` 和 `targets list` 拒绝--token-stdin；MCP的stdin/stdout只用于协议，启动前准备好文件或环境，缺凭据直接报错。不要在URL、命令行参数、Shell历史、回复、Git或包中写真实令牌；凭据文件不要放可分享配置/同步目录，建议使用被本仓库忽略的 `*.credential.json` 命名（Git忽略不提供访问控制）。
+目标仍须有合法的tokenEnv/tokenFile二选一引用。mcp serve和targets list拒绝--token-stdin；--settoken只用于独立保存，不能和MCP/API命令同用。MCP的stdin/stdout只用于协议。除自行选择--settoken的参数风险外，应避免令牌进入URL、Shell历史、回复、Git或包；凭据文件不要放可分享配置/同步目录，建议使用被本仓库忽略的 `*.credential.json` 命名（Git忽略不提供访问控制）。
 
 每次显式 `--target`，或由人添加 `"defaultTarget": "lab-a"`。未选择且无默认值返回 TARGET_REQUIRED。不会自动选唯一目标、最近目标或其他可达服务。
 

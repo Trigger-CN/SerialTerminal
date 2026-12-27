@@ -95,6 +95,8 @@ node cli/st.js --config targets.json --target lab check --json
 
 路径相对targets.json目录，不依赖AI工作目录。set只新建，不覆盖、不联网；文件为未加密明文，先限制为当前用户权限，CLI/MCP均校验。之后MCP可直接读取文件，无需继承环境变量。仅本次可对普通CLI加--token-stdin；管道交接须显式该标志且读至EOF，MCP拒绝。详细格式、Windows ACL/POSIX权限与轮换见[使用说明第3节](REMOTE_AGENT_USAGE.md#3-a配置多个目标)，不要在回复/日志/Git中暴露真实值。
 
+需要参数直接设置时可独立执行 `node cli/st.js --config targets.json --target lab --settoken TOKEN --json`，仍需tokenFile且不覆盖；不能与check/MCP命令混用。此方式不回显但会把TOKEN放入系统进程参数，可能留在Shell历史，隐藏输入/管道更安全；此前旧包不支持。
+
 预期 `ok:true`、serviceId 与 B 一致；`meta.serverInstanceId` 是当前 API 实例，不是持久 serviceId。`data.capabilities.features.manage=true` 才表示 B 已提供并批准管理；`features.logs=true` 才表示有获准发布的投影。`features.mcp=false` 只表示 B 没有远程 HTTP MCP，不妨碍 A 的本地 stdio MCP。
 
 从 sessions 结果明确选择 sessionId，随后可做只读预览：

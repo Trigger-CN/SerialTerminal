@@ -97,7 +97,7 @@ serviceId 是错误路由检查，不能代替加密身份认证。复制 B 的�
 
 ### 3.2 配置与选择规则
 
-当前源码支持targets.json每目标二选一tokenEnv/tokenFile；保留下面环境变量示例，文件用法见[使用说明第3节](REMOTE_AGENT_USAGE.md#3-a配置多个目标)。已交付旧归档仍仅tokenEnv，必须新构建才有文件能力。B的safeStorage不变，A文件明确是受限明文，不把令牌放URL/命令行参数：
+当前源码支持targets.json每目标二选一tokenEnv/tokenFile；保留下面环境变量示例，文件用法见[使用说明第3节](REMOTE_AGENT_USAGE.md#3-a配置多个目标)。已交付旧归档仍仅tokenEnv，必须新构建才有文件能力。B的safeStorage不变；A文件是受限明文。可显式--settoken TOKEN离线保存，但有Shell历史/进程参数暴露风险，推荐隐藏输入/管道：
 
 ```json
 {
@@ -332,10 +332,10 @@ M3 门槛：实际 Agent 可按文档完成完整流程；权限与失败路径�
 
 ### 16.2 建议实施顺序
 
-1. **P0-A：终端输入和本地凭据文件（源码已实现）。** 新增credentials set，显式--target且配置tokenFile，隐藏输入或--token-stdin保存新文件；普通CLI --token-stdin临时替代配置源、不落盘。保留tokenEnv，不依赖客户端名称/启动方式，不改服务器服务。
+1. **P0-A：终端输入和本地凭据文件（源码已实现）。** credentials set要求显式--target/tokenFile，可隐藏输入或--token-stdin保存新文件；新增独立--settoken TOKEN快捷设置（也可与credentials set同用），不回显但警告argv风险，拒绝与其他命令/--token-stdin/--help混用，仍不覆盖。普通CLI --token-stdin临时使用不落盘；保留tokenEnv，不依赖特定AI环境、不改服务器。
    - MCP启动读取tokenFile或tokenEnv，禁止--token-stdin/运行中提示；stdout仅协议。管道输入读至EOF、最多4096字节单行令牌；交互输入回车提交、可退格/Ctrl+C，恢复原终端模式。
    - tokenFile相对targets.json目录，JSON version/target/serviceId/token绑定，最多16KiB，无回退/搜索。set不联网、不覆盖；空文件先限制权限再写入，失败保留用于人工检查，不自动删除/改宽权限。POSIX当前uid且无group/other访问，Windows使用自带PowerShell当前用户受保护ACL；链接/多硬链接拒绝。
-   - 保存前说明未加密明文；只用合成令牌测试，无真实凭据入代码/输出/包。新增8项测试，相关29/29、全量1058/1058通过，零失败/取消/跳过；Windows真实ACL、解包CLI→文件MCP、真实PTY隐藏输入/取消(130)通过。观察环境仍Windows/Node20.16.0，POSIX分支及目标Node>=22.12须后续验，不宣称已完成Linux/实际AI互通。
+   - 初次凭据增量新增8项测试，相关29/29、全量1058/1058通过；本次settoken另增2项，含缺参/冲突/重复/错误不泄密及解包参数设置→文件MCP，全量1060/1060通过，均零失败/取消/跳过。Windows真实ACL与真实PTY隐藏输入/取消(130)已验；只用合成令牌，无真实凭据入代码/输出/包。本地仍Windows/Node20.16.0，POSIX分支、Node>=22.12和实际AI互通不宣称已验。
 2. **P0-B：内容无关的采集完整性和管理状态。** 复用现有capture/历史/operation，清楚返回来源、会话、字节范围、接收时刻、结束原因、截断/缺口、nextCursor，以及管理后的连接/参数/自动发送暂停状态。
    - 开串口回执前的数据仍按普通历史处理；需要早期数据时从明确的保留范围读取，并如实报告范围和缺口。earliest只表示仍保留的最早位置，不能声称从设备启动起完整。无需新增启动标志或就绪检查点契约。
    - 原始字节保持原样；text只按调用方指定编码呈现，不因行、关键词、协议字段或推测的重要性丢弃、重写、归类数据。预算截断必须可见且能续读；raw/text/logs游标仍分离。

@@ -11,6 +11,7 @@ const HELP = `SerialTerminal client (Node >= 22.12)
   node cli/st.js --config FILE targets list --json
   node cli/st.js --config FILE --target NAME targets inspect --json
   node cli/st.js --config FILE --target NAME credentials set [--token-stdin] --json
+  node cli/st.js --config FILE --target NAME --settoken TOKEN --json
   node cli/st.js --config FILE --target NAME check --token-stdin --json
   node cli/st.js --config FILE --target NAME sessions list --json
   node cli/st.js --config FILE --target NAME check [--session ID] --json
@@ -31,17 +32,19 @@ const HELP = `SerialTerminal client (Node >= 22.12)
 Target config: {"targets":{"lab":{"endpoint":"http://127.0.0.1:17322/api/v1","expectedServiceId":"...","tokenEnv":"LAB_TOKEN"}}}
 Credentials: exactly one tokenEnv or tokenFile per target. tokenFile is relative to the config file, contains version/target/serviceId/token JSON, and must be current-user-only.
 credentials set creates a NEW plaintext tokenFile (never overwrites); hidden terminal input or --token-stdin. No network request.
---token-stdin temporarily overrides the configured source for non-MCP API commands; does not save. Never pass token values as arguments.
+--token-stdin temporarily overrides the configured source for non-MCP API commands; does not save.
+--settoken TOKEN is a credentials set shortcut (also accepted with that command); no API command may be combined.
+WARNING: --settoken values can appear in shell history and process listings. Prefer hidden input or --token-stdin.
 MCP never prompts or consumes credential stdin. SSH tunnels are managed separately.
 `;
 function parse(args) {
   const options = {}, words = [];
   const flags = new Set(['json', 'help', 'wait', 'stdio', 'token-stdin']);
-  const values = new Set(['config', 'target', 'session', 'projection', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'max-events', 'max-result-bytes', 'timeout-ms', 'format', 'lease', 'instance', 'request-id', 'controller', 'ttl-ms', 'text', 'hex', 'base64', 'newline', 'expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes', 'id']);
+  const values = new Set(['config', 'target', 'settoken', 'session', 'projection', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'max-events', 'max-result-bytes', 'timeout-ms', 'format', 'lease', 'instance', 'request-id', 'controller', 'ttl-ms', 'text', 'hex', 'base64', 'newline', 'expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes', 'id']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { words.push(args[i]); continue; }
     const key = args[i].slice(2);
-    if (Object.hasOwn(options, key) || (!flags.has(key) && !values.has(key))) throw apiError('INVALID_ARGUMENT', `Unknown or duplicate option: ${key}`);
+    if (Object.hasOwn(options, key) || (!flags.has(key) && !values.has(key))) throw apiError('INVALID_ARGUMENT', 'Unknown or duplicate option; use --help');
     if (flags.has(key)) options[key] = true;
     else {
       if (!args[i + 1] || args[i + 1].startsWith('--')) throw apiError('INVALID_ARGUMENT', `Missing value for ${key}`);
@@ -51,9 +54,12 @@ function parse(args) {
   return { options, command: words.join(' ') };
 }
 async function run(args, { env = process.env, stdout = process.stdout, stdin = process.stdin, stderr = process.stderr, signal } = {}) {
-  const { options: o, command } = parse(args);
+  const { options: o, command: requestedCommand } = parse(args);
+  const settingToken = Object.hasOwn(o, 'settoken');
+  if (settingToken && (o.help || o['token-stdin'] || (requestedCommand && requestedCommand !== 'credentials set'))) throw apiError('INVALID_ARGUMENT', '--settoken cannot be combined with another command, --help or --token-stdin');
+  const command = settingToken ? 'credentials set' : requestedCommand;
   if (o.help || !command) { stdout.write(HELP); return; }
-  const common = ['config', 'target', 'json'];
+  const common = ['config', 'target', 'json', ...(command === 'credentials set' ? ['settoken'] : [])];
   const outputOptions = ['session', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'timeout-ms', 'format'];
   const controlOptions = command === 'control acquire' ? ['session', 'instance', 'request-id', 'controller', 'ttl-ms']
     : command === 'control renew' ? ['lease', 'instance', 'request-id', 'ttl-ms'] : ['lease', 'instance', 'request-id'];
@@ -74,7 +80,9 @@ async function run(args, { env = process.env, stdout = process.stdout, stdin = p
     // Validate the route without reading an existing credential or making a request.
     targetClient(config, target, env, 'validation-only');
     stderr.write('Saving an unencrypted local credential with current-user-only permissions; existing files are never overwritten.\n');
-    const token = await readToken({ input: stdin, prompt: stderr, fromStdin: !!o['token-stdin'], signal });
+    if (settingToken) stderr.write('Warning: --settoken can expose credentials through shell history and process listings; hidden input or --token-stdin is safer.\n');
+    const token = settingToken ? o.settoken : await readToken({ input: stdin, prompt: stderr, fromStdin: !!o['token-stdin'], signal });
+    if (signal?.aborted) throw apiError('CANCELLED', 'Credential setup cancelled');
     saveCredential(credentialFile(config, entry), target, entry.expectedServiceId, token);
     stdout.write(JSON.stringify({ ok: true, data: { target, saved: true, encrypted: false } }) + '\n');
     return;
