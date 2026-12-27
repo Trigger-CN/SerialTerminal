@@ -3869,6 +3869,7 @@ input[type="color"] {
 .remote-dialog { max-width: 640px; width: calc(100vw - 80px); max-height: 85vh; overflow: auto; background: var(--bg-color, #202124); color: var(--text-color, #eee); border: 1px solid #666; border-radius: 8px; }
 .remote-dialog::backdrop { background: #0008; }
 .remote-dialog label { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.remote-log-projections label { overflow-wrap: anywhere; word-break: break-word; }
 .remote-dialog input[type="checkbox"] { width: 16px; height: 16px; padding: 0; flex: 0 0 16px; }
 .remote-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .remote-dialog button { margin: 4px; }

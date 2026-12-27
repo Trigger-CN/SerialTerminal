@@ -6,6 +6,7 @@ const { performance } = require('node:perf_hooks');
 const { LIMITS, apiError } = require('./api-contract');
 const { OperationService, OP_LIMITS } = require('./operation-service');
 const { AuditJournal } = require('./audit-journal');
+const { ProjectionReader, POLICY_VERSION } = require('../log-codecs/projection-history');
 
 function sameSecret(actual, expected) {
   if (typeof actual !== 'string' || typeof expected !== 'string') return false;
@@ -25,13 +26,27 @@ async function jsonBody(req, maxBytes = 4096) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw apiError('INVALID_ARGUMENT', 'JSON object required');
   return value;
 }
-function createApiServer({ history, serviceId, token, groups, control, controlGroups = [], writeGroups = [], allowedHosts = [], port = 17321, auditLimits }) {
+function createApiServer({ history, serviceId, token, groups, control, controlGroups = [], writeGroups = [], allowedHosts = [], port = 17321, auditLimits,
+  projectionHistory, logPublications = [] }) {
   if (!Array.isArray(groups) || !groups.length || groups.some(id => typeof id !== 'string' || !id)) throw apiError('INVALID_ARGUMENT', 'At least one authorized group is required');
   if (typeof token !== 'string' || token.length < 32 || !serviceId) throw apiError('INVALID_ARGUMENT', 'Service identity and token are required');
   const instanceId = randomUUID();
   let requests = 0, rateStart = Date.now(), rateCount = 0, stopping = false, stopPromise;
   if (controlGroups.some(id => !groups.includes(id)) || (controlGroups.length && !control)) throw apiError('INVALID_ARGUMENT', 'Control requires a shared controller and readable groups');
   if (!Array.isArray(writeGroups) || writeGroups.some(id => !controlGroups.includes(id))) throw apiError('INVALID_ARGUMENT', 'Write groups must have control authorization');
+  if (!Array.isArray(logPublications) || logPublications.length > 128 || (logPublications.length && !projectionHistory))
+    throw apiError('INVALID_ARGUMENT', 'Log publications require retained projection history');
+  const publicationIds = new Set();
+  const publications = logPublications.map(item => {
+    if (!item || Object.keys(item).some(key => !['sessionId', 'projectionId', 'policyVersion'].includes(key))
+        || typeof item.sessionId !== 'string' || typeof item.projectionId !== 'string' || item.policyVersion !== POLICY_VERSION
+        || publicationIds.has(item.projectionId)) throw apiError('INVALID_ARGUMENT', 'Select distinct existing projections and their policy version');
+    const session = history.get(item.sessionId);
+    if (!groups.includes(session.groupId)) throw apiError('INVALID_ARGUMENT', 'Published projections require a readable group');
+    projectionHistory.get(item.sessionId, item.projectionId); publicationIds.add(item.projectionId);
+    return { sessionId: item.sessionId, projectionId: item.projectionId, policyVersion: POLICY_VERSION };
+  });
+  const logs = projectionHistory ? new ProjectionReader(projectionHistory, publications) : null;
   const audit = new AuditJournal({ limits: auditLimits });
   const unsubscribeAudit = control?.subscribe((groupId, reason, event) => {
     if (!groups.includes(groupId) || !event || (event.owner && event.owner !== instanceId)) return;
@@ -41,7 +56,8 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
   });
   const operations = new OperationService({ history, control, owner: instanceId, audit });
   const receipts = new Map();
-  const describe = session => ({ ...history.describe(session), ...(control ? { control: session.connected ? control.snapshot(session.groupId) : { mode: 'ended' } } : {}) });
+  const describe = session => ({ ...history.describe(session), ...(control ? { control: session.connected ? control.snapshot(session.groupId) : { mode: 'ended' } } : {}),
+    ...(publications.length ? { projections: logs.list(session.id) } : {}) });
   const hosts = new Set(allowedHosts);
   const meta = () => ({ apiVersion: 'v1', serviceId, serverInstanceId: instanceId });
   const send = (res, status, value) => {
@@ -133,9 +149,10 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
       } else if (url.pathname === '/api/v1/capabilities') {
         if (url.search) throw apiError('INVALID_ARGUMENT', 'Unknown query parameters');
         data = { serviceId, serverInstanceId: instanceId, apiVersion: 'v1',
-          features: { read: true, control: controlGroups.length > 0, write: writeGroups.length > 0, operations: true, audit: true, manage: false, logs: false, mcp: false },
+          features: { read: true, control: controlGroups.length > 0, write: writeGroups.length > 0, operations: true, audit: true, manage: false, logs: publications.length > 0, mcp: false },
           controlGroups, writeGroups, auditLimits: audit.limits, operationLimits: OP_LIMITS, leaseLimits: { defaultTtlMs: 30000, maxTtlMs: 120000, receiptRetentionMs: 600000, receipts: 1000 },
-          views: ['raw', 'text'], encodings: ['utf8', 'ascii', 'gbk'], limits: { ...LIMITS, ...history.limits } };
+          ...(publications.length ? { logLimits: { ...logs.limits }, logPolicyVersion: POLICY_VERSION } : {}),
+          views: ['raw', 'text', ...(publications.length ? ['logs'] : [])], encodings: ['utf8', 'ascii', 'gbk'], limits: { ...LIMITS, ...history.limits } };
       } else if (url.pathname === '/api/v1/audit') {
         const options = {};
         for (const [key, value] of url.searchParams) {
@@ -167,6 +184,13 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
             if (Object.hasOwn(options, key)) throw apiError('INVALID_ARGUMENT', 'Duplicate query parameter');
             Object.defineProperty(options, key, { value, enumerable: true });
           }
+          if (options.view === 'logs') {
+            if (!publications.length) throw apiError('FORBIDDEN', 'Log publication is not authorized locally', 403);
+            const { view, projectionId, ...readOptions } = options;
+            if (!projectionId) throw apiError('INVALID_ARGUMENT', 'An explicit projectionId is required for logs');
+            send(res, 200, logs.read(session.id, projectionId, readOptions, meta()));
+            return;
+          }
           if (options.cursor && !history.cursors.has(options.cursor)) throw apiError('CURSOR_INVALID', 'Cursor expired or belongs to a previous API instance');
           data = await history.read(session.id, options, controller.signal);
         }
@@ -197,6 +221,7 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
     stop() {
       if (stopPromise) return stopPromise;
       stopping = true; operations.stop(); history.cancelReads(); control?.releaseOwner(instanceId);
+      logs?.clear();
       audit.append('service', { principal: 'local', action: 'stopped' }); unsubscribeAudit?.();
       stopPromise = new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
       return stopPromise;

@@ -3140,7 +3140,7 @@ const logCodecService = createLogCodecService({
 const remoteService = createRemoteService({
   ipcMain, safeStorage, userData: app.getPath('userData'), getWindow: () => mainWindow,
   getGroups: () => currentConfig.serialGroups || [], getControl: () => serialControl,
-  getSessions: () => [...serialSessions.values()]
+  getSessions: () => [...serialSessions.values()], projectionHistory: logCodecService.projectionHistory
 });
 
 const serialService = new SerialSessionService({

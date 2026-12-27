@@ -10,6 +10,9 @@ function mountRemotePanel(root, ipcRenderer) {
     <fieldset><legend>授权串口组 / Authorized groups</legend><div class="remote-groups"></div></fieldset>
     <fieldset><legend>允许申请控制租约 / Allow control leases</legend><div class="remote-control-groups"></div></fieldset>
     <fieldset><legend>允许远程发送 / Allow serial writes</legend><div class="remote-write-groups"></div></fieldset>
+    <fieldset><legend>发布指定解码投影 / Publish selected log projections</legend>
+      <p>额外开放已保留及后续解码输出，可能含敏感设备文本。只批准所选投影和字段策略；切换、重试、重连不继承。变更须停用再启用，原始读取授权不等于日志发布。</p>
+      <div class="remote-log-projections"></div></fieldset>
     <div class="remote-controls"></div>
     <pre class="remote-status"></pre><p class="remote-message" role="status"></p>
     <button type="button" class="remote-enable">启用 / Enable</button>
@@ -32,12 +35,21 @@ function mountRemotePanel(root, ipcRenderer) {
         label.append(checkbox, document.createTextNode(group.name)); groups.append(label);
       }
     }
+    const projections = get('.remote-log-projections'); projections.replaceChildren();
+    for (const projection of state.projections || []) {
+      const label = document.createElement('label'), checkbox = document.createElement('input');
+      const publication = { sessionId: projection.sessionId, projectionId: projection.projectionId, policyVersion: projection.policyVersion };
+      checkbox.type = 'checkbox'; checkbox.value = JSON.stringify(publication); checkbox.disabled = state.enabled;
+      checkbox.checked = state.logPublications?.some(item => item.sessionId === projection.sessionId && item.projectionId === projection.projectionId) || false;
+      label.append(checkbox, document.createTextNode(`${projection.groupId} · ${projection.codecId || 'unknown'} · ${projection.state} · session ${projection.sessionId} · projection ${projection.projectionId} · policy ${projection.policyVersion}`));
+      projections.append(label);
+    }
     renderControls(state);
     get('.remote-enable').disabled = state.enabled;
     get('.remote-disable').disabled = !state.enabled;
     get('.remote-rotate').disabled = state.enabled;
     get('.remote-status').textContent = state.enabled
-      ? `READ + ${state.controlGroups?.length ? 'CONTROL LEASES' : 'NO CONTROL'} + ${state.writeGroups?.length ? 'WRITE' : 'NO WRITE'}\n${state.endpoint}\nserviceId: ${state.serviceId}\ninstance: ${state.serverInstanceId}\nSSH: -L 127.0.0.1:${state.forwardedPort}:127.0.0.1:${new URL(state.endpoint).port}`
+      ? `READ + ${state.controlGroups?.length ? 'CONTROL LEASES' : 'NO CONTROL'} + ${state.writeGroups?.length ? 'WRITE' : 'NO WRITE'} + LOGS: ${state.logPublications?.length || 0} projections\n${state.endpoint}\nserviceId: ${state.serviceId}\ninstance: ${state.serverInstanceId}\nSSH: -L 127.0.0.1:${state.forwardedPort}:127.0.0.1:${new URL(state.endpoint).port}`
       : 'Disabled / 已停用（重启默认关闭）';
   }
   function renderControls(state) {
@@ -70,7 +82,8 @@ function mountRemotePanel(root, ipcRenderer) {
     await ipcRenderer.invoke('remote-api-start', { port: Number(get('.remote-port').value), forwardedPort: Number(get('.remote-forwarded').value),
       groups: [...form.querySelectorAll('.remote-groups input:checked')].map(input => input.value),
       controlGroups: [...form.querySelectorAll('.remote-control-groups input:checked')].map(input => input.value),
-      writeGroups: [...form.querySelectorAll('.remote-write-groups input:checked')].map(input => input.value) });
+      writeGroups: [...form.querySelectorAll('.remote-write-groups input:checked')].map(input => input.value),
+      logPublications: [...form.querySelectorAll('.remote-log-projections input:checked')].map(input => JSON.parse(input.value)) });
     await refresh();
   });
   get('.remote-disable').onclick = () => action(async () => { await ipcRenderer.invoke('remote-api-stop'); await refresh(); });

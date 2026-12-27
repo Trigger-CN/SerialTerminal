@@ -7,7 +7,7 @@ const { SerialHistory } = require('../serial/serial-history');
 const { createApiServer } = require('./api-server');
 const { apiError, integer } = require('./api-contract');
 
-function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGroups, getControl = () => null, getSessions = () => [] }) {
+function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGroups, getControl = () => null, getSessions = () => [], projectionHistory }) {
   const history = new SerialHistory();
   const identityPath = path.join(userData, 'remote-api-identity.json');
   let identity, api, status = { enabled: false }, changing = false, generation = 0;
@@ -35,7 +35,10 @@ function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGro
   }
   ipcMain.handle('remote-api-status', event => {
     assertLocal(event);
-    return { ...status, groups: getGroups().map(g => ({ id: g.id, name: g.name || g.title || g.id })),
+    history.prune();
+    const projections = projectionHistory ? [...history.sessions.values()].flatMap(session =>
+      projectionHistory.list(session.id).map(projection => ({ ...projection, groupId: session.groupId }))) : [];
+    return { ...status, projections, groups: getGroups().map(g => ({ id: g.id, name: g.name || g.title || g.id })),
       sessions: getSessions().filter(s => s.port?.isOpen && !s.cleanupComplete).map(s => ({
         groupId: s.groupId, sessionId: s.remoteSessionId, portPath: s.portPath, control: getControl()?.snapshot(s.groupId) })) };
   });
@@ -64,11 +67,13 @@ function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGro
       if (options.writeGroups !== undefined && (!Array.isArray(options.writeGroups) || options.writeGroups.some(g => !(options.controlGroups || []).includes(g)))) throw apiError('INVALID_ARGUMENT', 'Write groups must have control authorization');
       const next = createApiServer({ history, serviceId, token, groups: [...new Set(options.groups)], port,
         control: getControl(), controlGroups: options.controlGroups || [], writeGroups: options.writeGroups || [],
+        projectionHistory, logPublications: options.logPublications === undefined ? [] : options.logPublications,
         allowedHosts: [`127.0.0.1:${forwardedPort}`, `localhost:${forwardedPort}`] });
       const started = await next.start();
       if (startedGeneration !== generation) { await next.stop(); throw apiError('SERVICE_STOPPING', 'API startup was cancelled', 503); }
       api = next;
-      status = { enabled: true, ...started, authorizedGroups: [...options.groups], controlGroups: [...(options.controlGroups || [])], writeGroups: [...(options.writeGroups || [])], forwardedPort };
+      status = { enabled: true, ...started, authorizedGroups: [...options.groups], controlGroups: [...(options.controlGroups || [])], writeGroups: [...(options.writeGroups || [])],
+        logPublications: (options.logPublications || []).map(item => ({ ...item })), forwardedPort };
       return status;
     } finally { changing = false; }
   });

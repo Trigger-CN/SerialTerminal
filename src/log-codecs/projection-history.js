@@ -20,7 +20,8 @@ function freeze(value) {
 class ProjectionHistory {
   constructor({ limits = {}, now = () => performance.now() } = {}) {
     this.limits = { ...HISTORY_LIMITS, ...limits }; this.now = now;
-    this.projections = new Map(); this.cursors = new Map(); this.bytes = 0; this.events = 0; this.order = 0n;
+    this.projections = new Map(); this.bytes = 0; this.events = 0; this.order = 0n;
+    this.reader = new ProjectionReader(this); this.cursors = this.reader.cursors;
   }
   dropFirst(projection) {
     const entry = projection.entries.shift();
@@ -38,7 +39,7 @@ class ProjectionHistory {
       if (projection.closedAt !== null && now - projection.closedAt >= this.limits.closedRetentionMs) { this.remove(id); continue; }
       while (projection.entries.length && now - projection.entries[0].time >= this.limits.retentionMs) this.dropFirst(projection);
     }
-    for (const [key, cursor] of this.cursors) if (now - cursor.time >= this.limits.cursorRetentionMs) this.cursors.delete(key);
+    this.reader.prune();
   }
   append(input) {
     if (!input || input.schemaVersion !== 1 || !validId(input.sessionId) || !validId(input.projectionId)
@@ -95,19 +96,50 @@ class ProjectionHistory {
     this.prune();
     return [...this.projections.values()].filter(item => item.sessionId === sessionId).map(item => this.describe(item));
   }
+  checkpoint(projection, offset, key) { return this.reader.checkpoint(projection, offset, key); }
+  clearCursors() { this.reader.clear(); }
+  clear() { this.projections.clear(); this.reader.clear(); this.bytes = 0; this.events = 0; }
+  read(sessionId, projectionId, input, meta) { return this.reader.read(sessionId, projectionId, input, meta); }
+}
+
+// Each API instance has its own checkpoints and a fixed set of locally approved projections.
+class ProjectionReader {
+  constructor(history, publications) {
+    this.history = history; this.limits = history.limits; this.cursors = new Map();
+    this.publications = publications === undefined ? null : new Map(publications.map(item => [item.projectionId, item.sessionId]));
+  }
+  allowed(sessionId, projectionId) { return this.publications === null || this.publications.get(projectionId) === sessionId; }
+  prune() {
+    for (const [key, cursor] of this.cursors) if (!this.history.projections.has(cursor.projectionId)
+        || this.history.now() - cursor.time >= this.limits.cursorRetentionMs) this.cursors.delete(key);
+  }
+  clear() { this.cursors.clear(); }
+  project(value, sessionId) {
+    if (!value.nextProjectionId || this.allowed(sessionId, value.nextProjectionId)) return value;
+    const { nextProjectionId, ...safe } = value;
+    return freeze(safe);
+  }
+  describe(projection) { return this.project(this.history.describe(projection), projection.sessionId); }
+  list(sessionId) {
+    return this.history.list(sessionId).filter(item => this.allowed(sessionId, item.projectionId)).map(item => this.project(item, sessionId));
+  }
+  get(sessionId, projectionId) {
+    if (!this.allowed(sessionId, projectionId)) throw apiError('PROJECTION_NOT_FOUND', 'Projection history is unavailable', 404);
+    return this.history.get(sessionId, projectionId);
+  }
   checkpoint(projection, offset, key = randomUUID()) {
+    this.prune();
     while (this.cursors.size >= this.limits.cursors) this.cursors.delete(this.cursors.keys().next().value);
-    this.cursors.set(key, { sessionId: projection.sessionId, projectionId: projection.id, policyVersion: POLICY_VERSION, offset, time: this.now() });
+    this.cursors.set(key, { sessionId: projection.sessionId, projectionId: projection.id, policyVersion: POLICY_VERSION, offset, time: this.history.now() });
     return key;
   }
-  clearCursors() { this.cursors.clear(); }
-  clear() { this.projections.clear(); this.cursors.clear(); this.bytes = 0; this.events = 0; }
   read(sessionId, projectionId, input = {}, meta = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['start', 'cursor', 'maxEvents', 'maxResultBytes'].includes(key))
         || (input.start !== undefined && !['now', 'earliest'].includes(input.start))
         || (input.cursor !== undefined && (typeof input.cursor !== 'string' || !input.cursor || input.start !== undefined))) throw apiError('INVALID_ARGUMENT', 'Invalid projection read parameters');
     const maxEvents = integer(input.maxEvents, this.limits.pageEvents, 1, this.limits.maxPageEvents, 'maxEvents');
     const maxResultBytes = integer(input.maxResultBytes, this.limits.resultBytes, this.limits.minResultBytes, this.limits.maxResultBytes, 'maxResultBytes');
+    this.history.prune(); this.prune();
     const projection = this.get(sessionId, projectionId), first = projection.entries[0]?.seq ?? projection.seq + 1n;
     let offset = input.start === 'earliest' ? first - 1n : projection.seq;
     if (input.cursor !== undefined) {
@@ -131,7 +163,8 @@ class ProjectionHistory {
           eventSeq: entry.event.eventSeq, ...(entry.event.sourceRange ? { sourceRange: entry.event.sourceRange } : {}),
           nextCursor: this.checkpoint(projection, entry.seq) });
       }
-      const addedBytes = entry.bytes + (data.events.length ? 1 : 0);
+      const event = this.project(entry.event, sessionId);
+      const addedBytes = (event === entry.event ? entry.bytes : Buffer.byteLength(JSON.stringify(event))) + (data.events.length ? 1 : 0);
       // JSON true is one byte shorter than false; account for the final page flags.
       const nextSize = baseSize + eventBytes + addedBytes - Number(entry.seq < projection.seq)
         - Number(projection.state === 'completed' && entry.seq === projection.seq);
@@ -140,7 +173,7 @@ class ProjectionHistory {
           { eventSeq: entry.event.eventSeq, ...(entry.event.sourceRange ? { sourceRange: entry.event.sourceRange } : {}) });
         break;
       }
-      data.events.push(entry.event); eventBytes += addedBytes; offset = entry.seq;
+      data.events.push(event); eventBytes += addedBytes; offset = entry.seq;
     }
     data.truncated = offset < projection.seq; data.completed = projection.state === 'completed' && offset === projection.seq;
     if (baseSize + eventBytes - Number(data.truncated) - Number(data.completed) > maxResultBytes)
@@ -149,4 +182,4 @@ class ProjectionHistory {
     return result;
   }
 }
-module.exports = { ProjectionHistory, HISTORY_LIMITS, POLICY_VERSION };
+module.exports = { ProjectionHistory, ProjectionReader, HISTORY_LIMITS, POLICY_VERSION };
