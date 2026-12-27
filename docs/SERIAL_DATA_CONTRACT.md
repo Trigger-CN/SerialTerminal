@@ -174,6 +174,10 @@ HTTP 日志页需要 maxEvents 与 maxResultBytes（UTF-8 JSON 字节）上限�
 
 投影历史可比raw历史保留得短，分别报告缺口和最早游标。投影仍在但原始范围已被淘汰时，日志仍可读，进一步取raw可能HISTORY_GAP，不能伪称可回放。网络查询还要求原会话仍可见；raw会话元数据过期后即使本地投影暂存，也不能绕过授权取出。慢客户端通过有界游标补读；当前logs无长轮询，未来若加等待只能等待服务事件，不向插件施加无界阻塞。
 
+### 4.1 MCP便捷采样仍保留原视图语义
+
+serial_capture在A端固定来源有界聚合现有页，不重解码。默认text/UTF8/now/3秒/16KiB，raw为单base64，logs为获批projectionId的完整events；最多20秒/64KiB源字节或256事件/256页/192KiB聚合JSON，MCP双包装仍限1MiB。stats含来源接收时间范围、原始字节/事件/页数及解码警告；不把logs长度当原始字节量。nextCursor只在整页内容被接受后前移；失败不返回内部先进游标供跳过未交付内容，resumeFromCursor仅原传入位置，partialDataReturned=false。采样不等于终端屏幕/过滤/日志字段等待或完整归档。详见使用说明第13节。
+
 ## 5. 等待条件、发送与生命周期互通
 
 现有 waitFor.text/bytesHex 继续基于原始 RX/其字符视图；发送 payload 是 TX，日志 records 是 RX 派生，不能因 JSON 中都有 message/text 就共用同一方向载荷 schema。src/serial/serial-codec.js 的发送 codec 与日志解码适配器分开命名。接收 codec 选择不改变发送编码/换行。
@@ -191,6 +195,12 @@ codec 切换/资源变化导致固定投影结束时，日志等待器返回明�
 DecoderSource将故障回退、预加载失败及优雅close的停止承诺统一跟踪；同一worker只发起一次宿主停止流程。原始字节回退不等待进程退出，断开finish和本地切换则等待退出结算，之后才报告completed或激活下一run。close失败保留诊断并尝试强制dispose；若停止本身失败，finish/切换明确拒绝，不发送completed。核心沿既有错误通道报告并保留失败的decoderDrain，同组重连不能绕过，其他组及保留原始历史不受其等待影响。dispose作为退出/取消清理仍为尽力执行：等待所有停止结算，但不把返回视为投影成功完成。
 
 核心在连接代次校验后处理每个非空RX：一次取接收时间，先history.push，随后decoder.push携带该次冻结回执，最后调用onData(session, bytes, connectionSessionId, receivedAt, sourceRecord)供本地原始日志/显示使用。history和decoder沿用各自复制及预算；无可用历史身份时仍本地解码/显示，不伪造session或seq。OperationService等待器订阅同一原始历史。GUI吞吐历史、日志文件和输出桶仍由main维护，显示queue/flush只消费已给定时间；清空/丢弃显示桶、延迟flush或窗口缺失均不删除历史、不推进远程游标、不重复解码。解码处理不在RX回调中await；本地回调仍同步调用，不承诺任意慢回调不会阻塞事件循环。
+
+### 5.1 远程连接管理与日志生命周期
+
+新增manageGroups由B本地单独批准，固定启用时组→端口映射，需control/read但不要求write。open仅关闭态；close/configure需当前session/lease及新鲜组stateToken。configure为关闭/旧decoderDrain/新建连，不热改或迁移游标；新session/projection不继承旧logs发布批准。自动任务保持暂停；管理本身可启动B预先选定的本地解码器，是明确设备管理副作用，不是GET/capture启动脚本的权限。网络不能提供codec/执行命令/ELF或路径。
+
+管理operation区分terminal与physicalSettled，取消/超时不绕过未结算物理槽；GUI先同步连接代次再接收解码事件。管理接口保留本地发送编码/换行和磁盘偏好。已成功打开的端口不因API停用而关闭，未完成管理则被取消且不能迟到另开；已有raw/text/旧投影drain仍各自有界读取。
 
 ## 6. ELF 与远程权限
 
@@ -214,4 +224,4 @@ API read 权限也不应自动扩大为任意解码输出权限：本地适配�
 
 验收补充：GUI/API 对同一投影字段一致；字符与 Pigweed 帧跨包；一帧多记录且分页不重不漏；seq/绝对偏移字符串与run数值映射；codec 切换时 raw cursor 有效而 logs 不跨投影；解码迟到不匹配写前数据；旧连接drain可读而lease已失效；slow reader不阻塞RX；raw与投影分别淘汰；字段脱敏、资源/启动路径不泄漏；无权通过只读请求启动脚本；API禁用不停止本地解码；单条事件膨胀和响应字节/记录双预算。
 
-最近增量验证：新增13项CLI/MCP日志客户端测试，相关71项、全量1027项通过，均无失败/取消/跳过；含显式身份/策略/投影、UTF-8/控制字符、完整页/MCP双包装预算、取消、缺口/超大恢复和真实CLI/MCP子进程，含隔离解包后执行。此前真实Python生产HTTP/drain/重连与隔离Electron真实safeStorage/生产面板/CSS截图证据保留；本轮不新增B行为或GUI验收。环境Windows/Node20.16.0；真实硬件/安装包/Node22平台/实际Agent及完整S2/S7B/L1仍待验收，既有反向SSH raw/text持续观测独立保留。
+最近管理/采样增量全量1050项、相关110项通过，新增23项专项，均无失败/取消/跳过；覆盖真实stdio管理+采样流程、状态/租约/去重/迟到打开、取消回执恢复、GUI连接路由及紧凑文本/获批logs多页预算。旧HTTP测试随机端口触发fetch禁用表的误报已改为Node HTTP，连续20轮通过。独立Electron真实safeStorage/生产面板/CSS、管理中接管、批准默认撤销烟测及截图通过，但源端口为模拟。环境Windows/Node20.16.0；硬件管理/安装包/Node22平台/实际Agent与S2/S7B/L1仍待验收，既有反向SSH raw/text持续观测独立保留。

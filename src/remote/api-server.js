@@ -7,6 +7,7 @@ const { LIMITS, apiError } = require('./api-contract');
 const { OperationService, OP_LIMITS } = require('./operation-service');
 const { AuditJournal } = require('./audit-journal');
 const { ProjectionReader, POLICY_VERSION } = require('../log-codecs/projection-history');
+const { ManagementService, MANAGE_LIMITS } = require('./management-service');
 
 function sameSecret(actual, expected) {
   if (typeof actual !== 'string' || typeof expected !== 'string') return false;
@@ -27,13 +28,20 @@ async function jsonBody(req, maxBytes = 4096) {
   return value;
 }
 function createApiServer({ history, serviceId, token, groups, control, controlGroups = [], writeGroups = [], allowedHosts = [], port = 17321, auditLimits,
-  projectionHistory, logPublications = [] }) {
+  projectionHistory, logPublications = [], serialService, listPorts, manageGroups = [], managementConfig = [] }) {
   if (!Array.isArray(groups) || !groups.length || groups.some(id => typeof id !== 'string' || !id)) throw apiError('INVALID_ARGUMENT', 'At least one authorized group is required');
   if (typeof token !== 'string' || token.length < 32 || !serviceId) throw apiError('INVALID_ARGUMENT', 'Service identity and token are required');
   const instanceId = randomUUID();
   let requests = 0, rateStart = Date.now(), rateCount = 0, stopping = false, stopPromise;
   if (controlGroups.some(id => !groups.includes(id)) || (controlGroups.length && !control)) throw apiError('INVALID_ARGUMENT', 'Control requires a shared controller and readable groups');
   if (!Array.isArray(writeGroups) || writeGroups.some(id => !controlGroups.includes(id))) throw apiError('INVALID_ARGUMENT', 'Write groups must have control authorization');
+  if (!Array.isArray(manageGroups) || manageGroups.some(id => !controlGroups.includes(id)) ||
+    (manageGroups.length && (!serialService || typeof listPorts !== 'function'))) throw apiError('INVALID_ARGUMENT', 'Management requires explicit control groups and shared serial service');
+  const managed = manageGroups.map(id => {
+    const group = managementConfig.find(group => group.id === id);
+    if (!group || typeof group.portPath !== 'string' || !group.portPath || group.portPath.length > 512 || /[\x00-\x1f\x7f]/.test(group.portPath)) throw apiError('INVALID_ARGUMENT', 'Configure each manageable group port locally first');
+    return group;
+  });
   if (!Array.isArray(logPublications) || logPublications.length > 128 || (logPublications.length && !projectionHistory))
     throw apiError('INVALID_ARGUMENT', 'Log publications require retained projection history');
   const publicationIds = new Set();
@@ -55,6 +63,8 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
       mode: event.mode, automationPaused: event.automationPaused });
   });
   const operations = new OperationService({ history, control, owner: instanceId, audit });
+  const management = manageGroups.length ? new ManagementService({ serial: serialService, history, groups: managed, listPorts, owner: instanceId, audit }) : null;
+  const getOperation = id => management?.operations.has(id) ? management.snapshot(management.get(id)) : operations.snapshot(operations.get(id));
   const receipts = new Map();
   const describe = session => ({ ...history.describe(session), ...(control ? { control: session.connected ? control.snapshot(session.groupId) : { mode: 'ended' } } : {}),
     ...(publications.length ? { projections: logs.list(session.id) } : {}) });
@@ -93,9 +103,11 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
         const change = /^\/api\/v1\/leases\/([\w-]+)\/(renew|release)$/.exec(url.pathname);
         const action = /^\/api\/v1\/sessions\/([\w-]+)\/(write|wait-for|exchange)$/.exec(url.pathname);
         const cancel = /^\/api\/v1\/operations\/([\w-]+)\/cancel$/.exec(url.pathname);
-        if (!acquire && !change && !action && !cancel) throw apiError('METHOD_NOT_ALLOWED', 'Unsupported mutation endpoint', 405);
-        requestAudit = { principal: 'shared-token', action: acquire ? 'acquire' : change ? change[2] : action ? action[2] : 'cancel',
+        const manage = /^\/api\/v1\/groups\/([\w-]+)\/(open|close|configure)$/.exec(url.pathname);
+        if (!acquire && !change && !action && !cancel && !manage) throw apiError('METHOD_NOT_ALLOWED', 'Unsupported mutation endpoint', 405);
+        requestAudit = { principal: 'shared-token', action: acquire ? 'acquire' : change ? change[2] : action ? action[2] : manage ? manage[2] : 'cancel',
           requestId: req.headers['idempotency-key'], outcome: 'rejected' };
+        if (manage && !management) throw apiError('FORBIDDEN', 'Serial management is not authorized locally', 403);
         if ((acquire || change) && (!control || !controlGroups.length)) throw apiError('FORBIDDEN', 'Remote control is not authorized locally', 403);
         if (action && action[2] !== 'wait-for' && !writeGroups.length) throw apiError('METHOD_NOT_ALLOWED', 'Remote writes are not authorized locally', 405);
         if (url.search) throw apiError('INVALID_ARGUMENT', 'Mutation queries are not accepted');
@@ -104,6 +116,14 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
         if (typeof key !== 'string' || !/^[\w-]{1,100}$/.test(key)) throw apiError('INVALID_ARGUMENT', 'Idempotency-Key is required');
         const body = await jsonBody(req, action ? 524288 : 4096);
         if (stopping || controller.signal.aborted) throw apiError('SERVICE_STOPPING', 'Request ended before acceptance', 503);
+        management?.prune();
+        if (!manage && management?.requests.has(key)) throw apiError('IDEMPOTENCY_CONFLICT', 'Request key already used for management', 409);
+        if (manage) {
+          if (receipts.has(key) || operations.requests.has(key)) throw apiError('IDEMPOTENCY_CONFLICT', 'Request key already used for another action', 409);
+          requestAudit.groupId = manage[1];
+          if (management.requests.has(key)) requestAudit.outcome = 'replayed';
+          data = management.submit(manage[1], manage[2], body, key);
+        } else {
         if (action) {
           if (receipts.has(key)) throw apiError('IDEMPOTENCY_CONFLICT', 'Request key already used for lease control', 409);
           const session = authorized(action[1]);
@@ -122,10 +142,10 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
         if (previous) {
           if (previous.signature !== signature) throw apiError('IDEMPOTENCY_CONFLICT', 'Request key was used with different input', 409);
           requestAudit.outcome = 'replayed';
-          data = previous.operationId ? operations.snapshot(operations.get(previous.operationId)) : previous.data;
+          data = previous.operationId ? getOperation(previous.operationId) : previous.data;
         } else {
           if (receipts.size >= 1000) throw apiError('CAPACITY_EXCEEDED', 'Lease receipt retention is full', 429);
-          if (cancel) data = operations.cancel(cancel[1]);
+          if (cancel) data = management?.operations.has(cancel[1]) ? management.cancel(cancel[1]) : operations.cancel(cancel[1]);
           else if (acquire) {
             const session = authorized(acquire[1]);
             requestAudit.groupId = session.groupId; requestAudit.sessionId = session.id;
@@ -141,18 +161,24 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
           receipts.set(key, { signature, ...(cancel ? { operationId: data.operationId } : { data }), time: performance.now() });
         }
         }
+        }
         if (requestAudit.outcome !== 'replayed') requestAudit.outcome = 'accepted';
         if (data.operationId) {
-          const op = operations.get(data.operationId);
+          const op = management?.operations.has(data.operationId) ? management.get(data.operationId) : operations.get(data.operationId);
           requestAudit.operationId = op.id; requestAudit.sessionId = op.sessionId; requestAudit.groupId = op.groupId;
         }
       } else if (url.pathname === '/api/v1/capabilities') {
         if (url.search) throw apiError('INVALID_ARGUMENT', 'Unknown query parameters');
         data = { serviceId, serverInstanceId: instanceId, apiVersion: 'v1',
-          features: { read: true, control: controlGroups.length > 0, write: writeGroups.length > 0, operations: true, audit: true, manage: false, logs: publications.length > 0, mcp: false },
+          features: { read: true, control: controlGroups.length > 0, write: writeGroups.length > 0, operations: true, audit: true, manage: !!management, logs: publications.length > 0, mcp: false },
           controlGroups, writeGroups, auditLimits: audit.limits, operationLimits: OP_LIMITS, leaseLimits: { defaultTtlMs: 30000, maxTtlMs: 120000, receiptRetentionMs: 600000, receipts: 1000 },
+          ...(management ? { manageGroups, manageLimits: MANAGE_LIMITS } : {}),
           ...(publications.length ? { logLimits: { ...logs.limits }, logPolicyVersion: POLICY_VERSION } : {}),
           views: ['raw', 'text', ...(publications.length ? ['logs'] : [])], encodings: ['utf8', 'ascii', 'gbk'], limits: { ...LIMITS, ...history.limits } };
+      } else if (url.pathname === '/api/v1/groups' || url.pathname === '/api/v1/ports') {
+        if (url.search) throw apiError('INVALID_ARGUMENT', 'Unknown management query parameters');
+        if (!management) throw apiError('FORBIDDEN', 'Serial management is not authorized locally', 403);
+        data = url.pathname.endsWith('/groups') ? management.list() : await management.ports();
       } else if (url.pathname === '/api/v1/audit') {
         const options = {};
         for (const [key, value] of url.searchParams) {
@@ -169,8 +195,8 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
         const request = /^\/api\/v1\/requests\/([\w-]+)$/.exec(url.pathname);
         if (operation || request) {
           if (url.search) throw apiError('INVALID_ARGUMENT', 'Unknown operation query parameters');
-          if (operation) data = operations.snapshot(operations.get(operation[1]));
-          else data = operations.byRequest(request[1]);
+          if (operation) data = getOperation(operation[1]);
+          else data = management?.requests.has(request[1]) ? management.byRequest(request[1]) : operations.byRequest(request[1]);
         } else {
         const match = /^\/api\/v1\/sessions\/([\w-]+)(\/output)?$/.exec(url.pathname);
         if (!match) throw apiError('NOT_FOUND', 'Unknown endpoint', 404);
@@ -212,7 +238,7 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
       history.cursors.clear();
       try {
         await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); }); });
-      } catch (error) { operations.stop(); unsubscribeAudit?.(); throw error; }
+      } catch (error) { operations.stop(); management?.stop(); unsubscribeAudit?.(); throw error; }
       const actualPort = server.address().port;
       hosts.add(`127.0.0.1:${actualPort}`); hosts.add(`localhost:${actualPort}`);
       audit.append('service', { principal: 'system', action: 'started' });
@@ -220,13 +246,13 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
     },
     stop() {
       if (stopPromise) return stopPromise;
-      stopping = true; operations.stop(); history.cancelReads(); control?.releaseOwner(instanceId);
+      stopping = true; operations.stop(); management?.stop(); history.cancelReads(); control?.releaseOwner(instanceId);
       logs?.clear();
       audit.append('service', { principal: 'local', action: 'stopped' }); unsubscribeAudit?.();
       stopPromise = new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
       return stopPromise;
     },
-    server, meta, operations, audit
+    server, meta, operations, management, audit
   };
 }
 module.exports = { createApiServer };

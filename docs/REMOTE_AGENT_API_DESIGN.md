@@ -1,6 +1,6 @@
 # SerialTerminal API + CLI/MCP 远程 Agent 接入设计
 
-状态核对基线：`34c2dc1` 后的S7B CLI/MCP logs增量。回环API、CLI读写/租约/操作恢复、有界审计、Node便携分发和stdio MCP已实现，见[使用说明](REMOTE_AGENT_USAGE.md)。稳定事件、有界历史、逐投影本地批准及HTTP/CLI/MCP logs已接入；客户端固定投影/实例并限制输出。用户已通过Linux反向SSH物理串口raw/text读取与持续观测；完整M1–M3/L1验收仍未通过。标明后续的设计不代表现有能力，状态以[开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)为准；免运行时原生CLI未实现。
+状态核对基线：`4c33cf9` 后的串口管理/便捷采样增量。现有回环API、CLI读写/日志/审计及stdio MCP之外，已加入独立本地批准的固定组端口管理与MCP serial_capture（详见[使用说明第13节](REMOTE_AGENT_USAGE.md#13-mcp-串口管理与低门槛日志抓取)）。管理不扩大TX或逐投影发布权限，客户端仍固定target/实例。用户已通过Linux反向SSH raw/text持续观测；管理、完整M1–M3/L1、实际Agent及目标平台验收仍待完成。
 
 ## 1. 目标与结论
 
@@ -37,7 +37,8 @@ MCP 不替代 API，SSH 不替代应用权限。暂不做虚拟 COM 驱动、远
 | `main.js` / `serialService`、`queueSerialOutput` | 注入端口工厂，适配原始文件日志、吞吐历史、显示批处理及 IPC | 消费核心提供的时间/来源；不在显示队列重复编号或解码 |
 | `src/serial/serial-port-claims.js`、`serial-codec.js` | 分组端口互斥及 Text/Hex/编码/换行校验 | 继续复用现有逻辑，不另开端口或第二套发送编码 |
 | `src/log-codecs/decoder-source.js` / `projection-stream.js` / `projection-history.js` | 精确来源、run轮换/退出等待、版本1稳定事件及独立有界历史 | 生产流先入历史再通知本地订阅；ProjectionReader隔离本地与获准网络检查点 |
-| `src/remote/api-server.js`、`electron-service.js`、`panel.js` | 回环 HTTP、认证/组授权、逐投影发布批准、safeStorage 和 GUI 开关/接管 | 默认关闭；logs批准不继承重连/配置变化；不提供manage、脚本/Shell或任意IPC |
+| `src/remote/api-server.js`、`electron-service.js`、`panel.js` | 回环HTTP、认证/组授权、投影批准及独立管理授权、safeStorage和GUI接管 | 默认关闭；manage只限本地固定端口，logs不继承重连；无脚本/Shell或任意IPC |
+| `src/remote/management-service.js` / `capture-client.js` | B管理操作围栏/恢复；A有界聚合采样 | 管理复用唯一端口核心，capture只读且不隐式选来源/改变设备 |
 | `src/remote/api-client.js`、`target-config.js`、`mcp-*.js`、`cli/st.js` | A 的目标配置、身份核对、CLI 和本地 stdio | 不管理 SSH，不自动选会话或重放未知变更 |
 | `renderer.js` / `sendSerialRequest`、`serial-output-bytes` | 统一发送入口及既有显示/图表管线 | 远程历史不依赖焦点/活动页；高权限 renderer 不向网络开放 |
 
@@ -163,7 +164,7 @@ flowchart TD
     Granted -->|"是"| Exchange["带租约和 requestId 执行 exchange"]
 ```
 
-附着只取得已有连接的引用，不重新打开 COM/tty。首版默认由 B 的人打开设备；将来开放 manage 接口时才允许有权限的客户端远程建连。
+附着已有会话不重新打开COM/tty。默认仍可由B本地建连；新增manage批准后，A可用固定获批groupId/端口远程打开，关闭/重配另需当前会话租约。不得将附着或采样隐式升级为管理。
 
 ### 3.5 指令执行时序
 
@@ -354,7 +355,7 @@ truncated表示尚有后续事件；completed仅在读到completed投影末尾�
 
 ## 6. 写权限、人工接管与自动发送
 
-物理端口 claim 管理“哪个分组占用端口”；lease 管理“哪个主体控制该连接”。读取、申请控制和实际发送分别授权，manage 尚未实现。
+物理端口claim管理分组占用，lease管理当前连接的控制。read、control、write与manage分别本地批准；manageGroups与writeGroups各自为control/read子集，互不授予。管理状态锁另覆盖尚未连接及断开重配阶段，不能用旧连接租约跨新session。
 
 控制状态：`local`、`remote(principal, leaseId, expiresAt)`。每次租约签发递增 fencing generation，入队和提交前校验，过期后旧令牌不可恢复使用。
 
@@ -378,11 +379,11 @@ truncated表示尚有后续事件；completed仅在读到completed投影末尾�
 | --- | --- | --- |
 | GET `/capabilities` | read | serviceId、实例、API 版本、实际限额、支持的编码/条件/功能 |
 | GET `/audit` | read（共享令牌主体） | 当前实例审计元数据；仅 start/cursor/maxEvents，有界即时分页，无过滤/长轮询 |
-| GET `/ports`（后续） | 未来 manage/read 策略待定 | 当前没有端口枚举路由 |
+| GET `/ports`、`/groups` | manage | 只列本地获批管理组及固定端口在位/占用；groups含stateToken和当前会话，不枚举私有端口 |
 | GET `/sessions` | read | 授权组内的物理连接/保留历史、端口路径、分组和控制状态 |
 | GET `/sessions/{id}` | read | 单会话状态；查看相当于附着，不重新打开端口 |
-| POST `/sessions`（后续） | manage | 未来按授权设备映射打开；当前仅 GUI 建连 |
-| POST `/sessions/{id}/close`（后续） | manage + control | 未来关闭指定连接；当前未开放 |
+| POST `/groups/{id}/open` | manage | 新鲜stateToken，只在关闭态打开本地固定端口，返回可恢复operation |
+| POST `/groups/{id}/close`、`/groups/{id}/configure` | manage + 当前session/lease | 明确关闭或断开重配，新连接换sessionId、旧lease失效；参数不写磁盘偏好 |
 | GET `/sessions/{id}/output` | read；logs另需逐投影批准 | raw/text接受view/start/cursor/encoding/maxBytes/timeoutMs；logs必须projectionId，仅加start/cursor/maxEvents/maxResultBytes，即时整事件分页，见第5.3节 |
 | POST `/sessions/{id}/leases` | control | 申请远程控制租约，立即成功或冲突；不自动获得发送权限 |
 | POST `/leases/{id}/renew` | control | 只续期当前主体的有效租约 |
@@ -547,6 +548,9 @@ A 的 Agent 客户端启动适配器，适配器连接已经建立的 API 隧道
 | `serial_read_output` | raw/text分页/长轮询 | 返回nextCursor，不接受logs或返回无限日志 |
 | `serial_read_logs` | 已发布投影的即时整事件分页 | 仅logs能力且策略1/限额受支持时暴露，必填sessionId/projectionId/serverInstanceId，显式恢复缺口 |
 | `serial_read_audit` | 只读审计分页 | 仅 audit=true 时暴露，必填 serverInstanceId；缺失记录不证明未执行 |
+| `serial_capture` | 复用分页的A端有界聚合 | 默认text/now/3秒/16KiB，紧凑text/base64/events与stats/stopReason/nextCursor，不隐式管理/发送 |
+| `serial_list_groups` / `serial_list_ports` | 管理发现 | 只暴露本地批准组/固定端口，明确选择groupId/stateToken |
+| `serial_open_port` / `serial_close_port` / `serial_configure_port` | 异步串口管理 | manage批准；close/configure需当前session与lease，超时/取消不保证物理改变已撤销 |
 | `serial_acquire_control` | 申请租约 | 可能暂停人工/自动发送，有副作用 |
 | `serial_renew_control` / `serial_release_control` | 租约管理 | 只操作本主体租约 |
 | `serial_write` | 写操作 | 不表示设备完成执行 |
@@ -554,7 +558,7 @@ A 的 Agent 客户端启动适配器，适配器连接已经建立的 API 隧道
 | `serial_exchange` | 发送并等待 | 推荐交互入口，显式 requestId 和 leaseId |
 | `serial_get_operation` / `serial_find_operation` / `serial_cancel_operation` | 查询/按requestId恢复/取消 | 取消不撤销设备执行；记录消失不代表未执行 |
 
-连接管理工具 serial_list_ports/open/close 尚未实现；当前始终附着 GUI 已打开的会话。已实现工具按启动时 capabilities/control/write 授权固定列表，B 仍逐组检查；提示注解不承担权限校验。
+工具按启动时capabilities/read/control/write/manage/logs授权固定；B逐组校验，注解不是权限。管理与capture操作步骤/字段见使用说明第13节。管理请求仅有限serialOptions，拒绝任意端口路径或IPC调用；capture固定来源、最多20秒/256页，不提供日志字段等待、文件归档或无限推送。
 
 日志工具HTTP页默认128KiB，maxResultBytes最多服务上限与256KiB的较小值，另受target余量约束。实际MCP结果同时含structuredContent与再次转义的JSON文本，加1024字节RPC ID/封装余量后限1MiB；超限转小型RESULT_TOO_LARGE，不返回部分事件/新游标、不自动补读，调用者减少页预算并复用原起点。连错误身份也超预算时返回协议错误。仍有全局4MiB待发送预算；Agent客户端可另设更小输出上限。
 
@@ -575,10 +579,10 @@ inputSchema 限定枚举、长度、必填字段和 additionalProperties；outpu
 ## 11. 安全、可观察性和 GUI
 
 - 首版仅允许回环监听；不在 UI 提供一键公网监听。HTTP 明文仅用于本机/SSH 隧道端点。VPN/局域网直连阶段需 TLS、ACL、防火墙和单独部署说明。
-- 当前 B 只有一个共享令牌，其所有持有者属于同一主体；按 groupId 分别配置 read、controlGroups 和 writeGroups，write 必须是 control/read 子集，默认不启用。没有多主体 ACL 或 manage。
+- B只有一个共享令牌，持有者属同一主体；按groupId分别配置read、controlGroups、writeGroups、manageGroups，后两者须为control/read子集，默认关闭。管理批准固化本地端口路径，不是USB/固件身份绑定；同名端口换设备需调用方重新确认。无多主体ACL。
 - B 以 safeStorage 加密保存身份文件；加密不可用/basic_text 时拒绝启用。停用后可替换令牌，无法单独撤销一个客户端。A 只从各 target 的 tokenEnv 取令牌，普通配置/导出不保存令牌。
 - 校验 Host，拒绝所有带 Origin 的请求；无 Origin 的 CLI 仍须认证。默认不开放跨域浏览器访问，CORS 不能替代认证。
-- body、并发、等待器、缓存及速率均有界，拒绝任意文件路径、Shell、JS、renderer IPC 方法及全量配置读取。稳定 deviceAlias/USB 映射属于未来 manage，当前不自动换绑设备。
+- body、并发、等待器、缓存及速率有界，拒绝任意文件/Shell/JS/renderer IPC及全配置读取。manage仅操作本地预选固定端口，稳定deviceAlias/USB身份映射和远程解码配置仍后置。
 - operation 保留会话、requestId、operationId、TX 长度/摘要和写入/响应证据；独立 AuditJournal 提供有界事件与只读 API/CLI/MCP 查询，具体范围见第 11.1 节。
 - 历史、操作、回执及审计只在有界内存，不承诺断电事务恢复。仅 API 重启使游标/操作入口失效并新建审计 journal；物理连接及 raw 采集可持续，应用进程退出才丢失全部内存状态。
 - GUI 的 Remote Agent 面板显示开关、回环地址、授权、控制者标签与剩余租约，并提供收回控制/恢复自动任务；需打开面板操作，不宣称收回按钮在所有页面始终可见。
@@ -670,15 +674,15 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 如启用 logs，另验证 GUI/API 载荷一致、一帧多记录与事件分页、raw/text/logs 各自游标和缺口、解码切换/崩溃、断开后 drain、资源路径与属性脱敏，以及只读请求不会启动或变更脚本。不可把已有 API 验收或 Pigweed 样例解码视为这些扩展已通过。
 
-最新源码回归为Windows/Node20.16.0下 **1027项通过，0失败/取消/跳过**；新增13项客户端测试，相关71项通过，覆盖身份/策略/投影、整事件UTF-8预算、MCP双包装、控制字符、缺口/超大显式恢复、取消及真实CLI/MCP子进程，含隔离解包后CLI/MCP logs。既有真实Python生产解码→HTTP→drain/重连和隔离Electron真实safeStorage/生产面板/CSS截图证据保留；本轮无B生产更改或新GUI验收。用户已确认Linux反向SSH COM8/921600 raw/text持续观测，未记录Node/时长/吞吐；无新硬件、安装包、目标Node22/平台或实际Agent验收。
+最新管理/采样增量回归为Windows/Node20.16.0下 **1050项通过，0失败/取消/跳过**；新增23项、相关110项通过，覆盖固定组端口、状态/租约/去重、管理取消与迟到回调、GUI代次路由、紧凑采样/完整事件/输出预算和真实stdio全流程，含隔离解包后执行。旧HTTP测试随机端口触发fetch禁用表的误报已改走Node HTTP，连续20轮通过。既有真实Python生产解码→HTTP→drain/重连证据保留，新增隔离Electron真实safeStorage/生产管理面板/CSS及本地接管烟测和截图；仍不是完整主窗口。用户已确认Linux反向SSH COM8/921600 raw/text持续观测，未记录Node/时长/吞吐；无新硬件、安装包、目标Node22/平台或实际Agent验收。
 
 ## 14. 已决策与待完成项
 
-已决策并落地：单一串口所有者、API + 独立 CLI/MCP、用户管理 SSH + 回环 HTTP、有界历史、租约仲裁、异步操作与有界去重；不承诺设备 exactly-once。A 要求 Node >=22.12、提供未捆绑运行时的便携包；MCP 固定 2025-06-18 并用 Node 内置模块；B 使用 safeStorage 和本地授权面板；manage 后置。
+已决策并落地：单一串口所有者、API + 独立CLI/MCP、用户管理SSH + 回环HTTP、有界历史、租约仲裁、异步操作与有界去重；不承诺设备exactly-once。A要求Node>=22.12，提供未捆绑运行时的便携包；MCP固定2025-06-18并用Node内置模块；B使用safeStorage与本地授权面板。S9已提供固定获批组端口的有限manage和只读serial_capture，不包含任意端口/解码管理。
 
 待完成内容分开跟踪：
 
-- **基础代码**：S7B稳定事件、独立历史、本地批准、HTTP/CLI/MCP分页、固定实例/投影与客户端预算已完成；先补L1验收。磁盘归档、多主体ACL、免运行时CLI、日志字段等待和远程manage按需后置。
+- **基础代码**：S7B日志读取和S9有限管理/采样已完成；先补L1及管理实机/实际Agent验收。磁盘归档、多主体ACL、免运行时CLI、日志字段等待、稳定USB映射和远程解码管理仍按需后置。
 - **实机验收**：两个真实服务路由、错误目标、SSH/设备故障、受控写入/接管与完整 GUI/高吞吐。
 - **Agent/交付验收**：选定实际 MCP 客户端；Node >=22.12、Windows/Linux 目标平台和 B 桌面安装包。
 - **后续调优依据**：真实吞吐和慢读结果；在明确设备/指令上验证响应条件，设备业务成功规则不硬编码到通用 API。
@@ -695,3 +699,16 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 - [SerialPort Stream API](https://serialport.io/docs/api-stream/)：write 非阻塞、drain 及设备打开可能复位；注意 drain 事件（背压）与 drain 方法（发送排空）不同。
 - [OpenSSH ssh(1)](https://man.openbsd.org/ssh.1)：TCP 本地转发及绑定地址。
 - [pySerial URL handlers](https://pyserial.readthedocs.io/en/latest/url_handlers.html)、[ser2net](https://github.com/cminyard/ser2net)：对照方案，本项目首版不走 RFC2217 透传。
+
+
+## 15. 受限管理与便捷采样当前契约
+
+本增量将远程manage从后置设计落为有限实现，完整参数/示例以[使用说明第13节](REMOTE_AGENT_USAGE.md#13-mcp-串口管理与低门槛日志抓取)为准。manageGroups必须是controlGroups/read子集但不要求write；本地面板在API启用时冻结组ID→端口路径/默认串口参数，不接受网络端口路径。GET groups返回组状态及stateToken，GET ports只报告该集合在位/占用和有限USB元数据。它不是全机端口扫描或硬件身份绑定。
+
+POST groups/id/open只在关闭态，close/configure另需当前session/lease。操作先保留requestId和operation再异步执行，复用GET operations/id、requests/id及cancel。管理操作独立最多256/同时8、实际结算后保留10分钟、60秒预算；请求头/4096字节JSON/实例校验与现有POST一致。重配等待物理关闭/旧decoderDrain后重开，不能跨失败drain；成功换sessionId，不迁移旧租约/游标/投影批准。管理和采样均不授予写、脚本或全局配置权限。
+
+terminal与physicalSettled分开：取消/超时可能先终态indeterminate但物理回调仍未结算，管理锁继续阻止新建连/TX，迟到open成功先关闭而非报告成功。已完成改变无法撤回；失败保守报告executionUnknown，必须读取当前组/设备而非重发。API停止禁止未完成管理继续开新端口，但已成功打开的端口持续运行。无跨API实例操作恢复或设备exactly-once承诺。
+
+主进程发送专用远程连接状态给GUI，先登记request/连接代次再启动既有解码流，成功后更新对应组状态和参数；不借用GUI焦点、任意IPC或另建串口句柄。管理锁期间本地takeLocal/断开可取消，自动发送在结束后仍暂停，不能隐式恢复。管理路径不写磁盘偏好，后续人工GUI保存仍按原逻辑。
+
+serial_capture是A端只读编排，不新增服务端采样会话：固定session/view/encoding/projection，默认text/UTF8/now/3秒/16KiB，最多20秒/64KiB原始数据或256完整logs事件/256页，聚合JSON192KiB并约束实际MCP双包装1MiB。raw/text用现有长轮询，logs即时读加250ms间隔，达到时间/输出/事件/页数或成功完成即返回紧凑内容+stats/stopReason/nextCursor；不按行裁剪、自动摘要、隐式开启解码或重连。错误不返回部分内容后的先进游标，只给原传入resumeFromCursor和明确partialDataReturned=false，避免Agent续读时漏掉未交付数据。真实高吞吐/慢Agent仍需实测。

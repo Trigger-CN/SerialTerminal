@@ -6,9 +6,9 @@ const { apiError, integer } = require('./api-contract');
 
 const AUDIT_LIMITS = Object.freeze({ events: 4096, totalBytes: 2 * 1024 * 1024, eventBytes: 4096,
   retentionMs: 600000, cursors: 256, cursorRetentionMs: 600000, pageEvents: 100, maxPageEvents: 256, pageBytes: 65536 });
-const TYPES = new Set(['service', 'request', 'control', 'operation', 'write']);
-const ACTIONS = new Set(['started', 'stopped', 'acquire', 'renew', 'release', 'cancel', 'write', 'wait-for', 'exchange',
-  'acquired', 'renewed', 'released', 'expired', 'taken-local', 'automation-resumed', 'disconnected', 'service-stopped']);
+const TYPES = new Set(['service', 'request', 'control', 'operation', 'write', 'management']);
+const ACTIONS = new Set(['started', 'stopped', 'acquire', 'renew', 'release', 'cancel', 'write', 'wait-for', 'exchange', 'open', 'close', 'configure',
+  'acquired', 'renewed', 'released', 'expired', 'taken-local', 'automation-paused', 'automation-resumed', 'disconnected', 'service-stopped']);
 const TEXT = { requestId: /^[\w-]{1,100}$/, operationId: /^[\w-]{1,100}$/, sessionId: /^[\w-]{1,100}$/,
   groupId: /^[^\x00-\x1f\x7f]{1,256}$/, generation: /^\d{1,100}$/, payloadSha256: /^[a-f0-9]{64}$/,
   code: /^[A-Z][A-Z0-9_]{0,63}$/ };

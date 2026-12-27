@@ -12,6 +12,7 @@ const SOURCES = [
   ['src/remote/api-contract.js', 'src/remote/api-contract.js'],
   ['src/remote/operation-client.js', 'src/remote/operation-client.js'],
   ['src/remote/logs-client.js', 'src/remote/logs-client.js'],
+  ['src/remote/capture-client.js', 'src/remote/capture-client.js'],
   ['src/remote/target-config.js', 'src/remote/target-config.js'],
   ['src/remote/mcp-tools.js', 'src/remote/mcp-tools.js'],
   ['src/remote/mcp-server.js', 'src/remote/mcp-server.js'],

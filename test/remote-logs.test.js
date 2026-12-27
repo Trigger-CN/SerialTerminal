@@ -19,12 +19,25 @@ const event = (sessionId, projectionId, seq, extra = {}) => ({ schemaVersion: 1,
   runId: 'run', receivedAt: 10, kind: 'codec-state', origin: 'host', codecId: 'test', state: 'ready', ...extra });
 const record = (sessionId, projectionId, seq, text = '中文') => event(sessionId, projectionId, seq, { kind: 'log', origin: 'device',
   sourceRange: { start: '0', end: '3' }, records: [{ recordIndex: 0, message: text, ending: 'lf' }, { recordIndex: 1, message: 'two', ending: 'none' }] });
+// OS-assigned test ports can be in fetch's browser forbidden-port list; test the Node HTTP boundary directly.
+function requestHttp(url, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers, agent: false }, res => {
+      const chunks = [];
+      res.on('error', reject); res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => {
+        const buffer = Buffer.concat(chunks), text = buffer.toString('utf8');
+        try { resolve({ status: res.statusCode, json: JSON.parse(text), bytes: buffer.length, text }); } catch (error) { reject(error); }
+      });
+    });
+    req.on('error', reject); req.end(body);
+  });
+}
 async function serve(t, history, projectionHistory, logPublications = [], extra = {}) {
   const api = createApiServer({ history, projectionHistory, logPublications, serviceId: 'logs-test', token: TOKEN, groups: ['a', 'b'], port: 0, ...extra });
   const info = await api.start(); t.after(() => api.stop());
   async function request(route, query = {}) {
-    const response = await fetch(info.endpoint + '/' + route + (Object.keys(query).length ? '?' + new URLSearchParams(query) : ''), { headers: { Authorization: `Bearer ${TOKEN}` } });
-    const text = await response.text(); return { status: response.status, json: JSON.parse(text), bytes: Buffer.byteLength(text), text };
+    return requestHttp(info.endpoint + '/' + route + (Object.keys(query).length ? '?' + new URLSearchParams(query) : ''), { headers: { Authorization: `Bearer ${TOKEN}` } });
   }
   const read = (sessionId, projectionId, input) => request(`sessions/${sessionId}/output`, { view: 'logs', projectionId, ...input });
   return { api, info, request, read };
@@ -45,7 +58,7 @@ test('logs default closed separately from raw/text authorization and never expos
   const all = await server.request('sessions'); assert(!all.text.includes('a-private')); assert(!all.text.includes('hidden-projection'));
   f.history.push(f.a, Buffer.from('raw>'));
   assert.equal((await server.request(`sessions/${f.a}/output`, { view: 'text', start: 'earliest' })).json.data.text, 'raw>');
-  const noAuth = await fetch(server.info.endpoint + `/sessions/${f.a}/output?view=logs&projectionId=a-old`); assert.equal(noAuth.status, 401);
+  const noAuth = await requestHttp(server.info.endpoint + `/sessions/${f.a}/output?view=logs&projectionId=a-old`); assert.equal(noAuth.status, 401);
 });
 
 test('HTTP logs advertise exact capabilities, publish only explicit projections and keep whole repeatable events', async t => {
@@ -155,9 +168,9 @@ test('HTTP input schema rejects unknown/duplicate/raw-only options and cannot mu
     assert.equal((await server.read(f.a, 'a-old', input)).json.error.code, 'INVALID_ARGUMENT');
   }
   assert.equal((await server.request(`sessions/${f.a}/output`, { view: 'logs' })).json.error.code, 'INVALID_ARGUMENT');
-  const duplicate = await fetch(server.info.endpoint + `/sessions/${f.a}/output?view=logs&projectionId=a-old&projectionId=a-private`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  const duplicate = await requestHttp(server.info.endpoint + `/sessions/${f.a}/output?view=logs&projectionId=a-old&projectionId=a-private`, { headers: { Authorization: `Bearer ${TOKEN}` } });
   assert.equal(duplicate.status, 400);
-  const mutation = await fetch(server.info.endpoint + `/sessions/${f.a}/decoder`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}` }, body: '{}' });
+  const mutation = await requestHttp(server.info.endpoint + `/sessions/${f.a}/decoder`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}` }, body: '{}' });
   assert.equal(mutation.status, 405); assert.equal(f.projections.list(f.a).length, 2);
 });
 
@@ -204,8 +217,8 @@ test('production decoder history is published through local-only startup without
   await assert.rejects(handlers['remote-api-start']({ sender: {} }, options), { code: 'FORBIDDEN' });
   const started = await handlers['remote-api-start'](local, options), identity = handlers['remote-api-token'](local);
   const get = async (sessionId, projectionId, extra = {}) => {
-    const response = await fetch(started.endpoint + `/sessions/${sessionId}/output?` + new URLSearchParams({ view: 'logs', projectionId, ...extra }), { headers: { Authorization: `Bearer ${identity.token}` } });
-    return response.json();
+    const response = await requestHttp(started.endpoint + `/sessions/${sessionId}/output?` + new URLSearchParams({ view: 'logs', projectionId, ...extra }), { headers: { Authorization: `Bearer ${identity.token}` } });
+    return response.json;
   };
   const cursor = (await get(id, projection.projectionId)).data.nextCursor;
   for (let i = 0; i < 3; i++) await get(id, projection.projectionId);

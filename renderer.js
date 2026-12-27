@@ -7511,6 +7511,34 @@ function bindGroupTerminalInput(groupId) {
 
 // 默认分组的终端在模块加载期就已就位，直接绑上。其它分组在创建终端时再绑。
 bindGroupTerminalInput(REGISTRY_DEFAULT_GROUP_ID);
+ipcRenderer.on('serial-remote-state', (_event, payload = {}) => {
+    const groupId = payload.groupId, group = getSerialGroupById(groupId);
+    if (!group || !serialGroupRegistry.getGroup(groupId)) return;
+    if (payload.state === 'connecting') {
+        serialConnectRequests.set(groupId, payload.requestId);
+        serialConnectingGroups.add(groupId);
+        serialConnectionSessions.set(groupId, payload.sessionId);
+        serialDecoderEndedSessions.delete(groupId);
+        getHexFormatter(groupId).reset({ resetOffset: true });
+        resetTextReceive(groupId); serialWriteChains.delete(groupId); resetQuickTriggerReceive(groupId);
+        setGroupConnectBusy(groupId, true);
+        return;
+    }
+    if (serialConnectRequests.get(groupId) !== payload.requestId) return;
+    serialConnectingGroups.delete(groupId); setGroupConnectBusy(groupId, false);
+    if (payload.state === 'connected') {
+        const next = serialGroupRegistry.beginSession(groupId, payload.sessionId);
+        serialConnectionSessions.set(groupId, next);
+        group.portPath = payload.path;
+        group.serialOptions = { ...group.serialOptions, ...Object.fromEntries(Object.entries(payload.serialOptions).map(([key, value]) => [key, String(value)])) };
+        chartTabsStore.getList(groupId).forEach(clearChartDataSession);
+        serialGroupContext.resetLineCounters(groupId);
+        bindGroupTerminalInput(groupId);
+        if (groupId === activeGroupId) applyGroupSerialOptionsToSidebar(groupId);
+        if (groupId === REGISTRY_DEFAULT_GROUP_ID) { serialSessionId = next; updateSerialConnectionState(true); updateAutoSendState(); }
+    }
+    refreshConnectButtonState(); renderSerialGroupTabBar(); syncAllGroupMainTabTitles();
+});
 ipcRenderer.on('serial-decoder-started', (_event, payload = {}) => {
     if (serialConnectRequests.get(payload.groupId) !== payload.requestId || !getSerialGroupById(payload.groupId)) return;
     serialConnectionSessions.set(payload.groupId, payload.sessionId);

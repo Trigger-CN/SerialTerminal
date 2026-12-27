@@ -8,9 +8,9 @@ class SerialSessionService {
   constructor({ createPort, history, decoder, getReceiveCodec = () => undefined,
     onCreateSession = () => {}, beforeConnect = () => {}, onConnected = () => {},
     onData = () => {}, onError = () => {}, onDisconnected = () => {}, onDrained = () => {},
-    onWarning = () => {}, onControlChange = () => {}, now = () => Date.now() }) {
+    onWarning = () => {}, onControlChange = () => {}, onRemoteState = () => {}, now = () => Date.now() }) {
     Object.assign(this, { createPort, history, decoder, getReceiveCodec, onCreateSession, beforeConnect,
-      onConnected, onData, onError, onDisconnected, onDrained, onWarning, now });
+      onConnected, onData, onError, onDisconnected, onDrained, onWarning, onRemoteState, now });
     this.sessions = new Map();
     this.claims = new SerialPortClaimTable();
     this.control = new SerialControl({ getSession: groupId => this.get(groupId), onChange: onControlChange });
@@ -54,9 +54,22 @@ class SerialSessionService {
     session.decoderDrain.catch(error => this.onError(session, error, connectionSessionId));
     return session.decoderDrain;
   }
+  async closeManaged(groupId, token) {
+    const session = this.get(groupId);
+    if (!session || session.remoteManagement !== token || session.connectInProgress) throw new Error('Serial management ownership changed');
+    const state = this.control.state(session);
+    if (state.pending || state.writeBlocked) throw new Error('Serial writes are still unsettled');
+    const port = session.port;
+    if (port?.isOpen) {
+      await new Promise((resolve, reject) => port.close(error => error ? reject(error) : resolve()));
+      await this.cleanup(null, port, groupId);
+    }
+    if (session.decoderDrain) await session.decoderDrain;
+  }
   disconnect(groupId) {
     const id = this.normalizeGroupId(groupId), session = this.get(id);
     if (!session) { this.claims.releaseGroup(id); return; }
+    session.remoteManagement?.cancel();
     if (session.connectInProgress) session.cancelConnect = true;
     session.sessionId++;
     if (session.port?.isOpen) session.port.close();
@@ -65,6 +78,7 @@ class SerialSessionService {
   async connect(options = {}) {
     const { path, baudRate, dataBits, stopBits, parity, encoding, sendEncoding, newlineMode } = options;
     const groupId = this.normalizeGroupId(options.groupId), session = this.getOrCreate(groupId);
+    if (session.remoteManagement && options.managementToken !== session.remoteManagement) throw new Error('Remote serial management is still unsettled');
     if (session.connectInProgress) throw new Error('A serial connection attempt is already in progress');
     // Reserve the target before closing a working connection in this group.
     const claim = this.claims.claim(groupId, path, { retainExisting: true });
@@ -86,8 +100,8 @@ class SerialSessionService {
       await this.beforeConnect(session);
       if (session.cancelConnect) throw new Error('Serial connection cancelled');
       const selectedEncoding = sendEncoding || encoding;
-      session.sendEncoding = SUPPORTED_TEXT_ENCODINGS.has(selectedEncoding) ? selectedEncoding : 'utf8';
-      session.newlineMode = newlineMode || 'crlf';
+      session.sendEncoding = options.remote ? session.sendEncoding : SUPPORTED_TEXT_ENCODINGS.has(selectedEncoding) ? selectedEncoding : 'utf8';
+      session.newlineMode = options.remote ? session.newlineMode : newlineMode || 'crlf';
       session.cleanupComplete = false;
       session.remoteSessionId = null;
       session.throughput.rxCurrentBytes = 0;
@@ -96,6 +110,7 @@ class SerialSessionService {
       session.connectionSessionId = connectionSessionId;
       session.rendererRequestId = options.requestId;
       session.claimToken = claim.token;
+      if (options.remote) this.onRemoteState(session, 'connecting', options);
       await this.decoder.start(groupId, connectionSessionId, options.receiveCodec || this.getReceiveCodec(groupId), options.requestId);
       if (session.cancelConnect) throw new Error('Serial connection cancelled');
       return await new Promise((resolve, reject) => {
@@ -144,10 +159,12 @@ class SerialSessionService {
           }
           if (session.remoteSessionId) this.decoder.bindSession?.(groupId, connectionSessionId, session.remoteSessionId);
           this.onConnected(session, options);
+          if (options.remote) this.onRemoteState(session, 'connected', options);
           resolve({ ok: true, sessionId: connectionSessionId, groupId });
         });
       });
     } catch (error) {
+      if (options.remote) this.onRemoteState(session, 'failed', options);
       this.claims.releasePort(groupId, path, claim.token);
       if (session.port?.isOpen && normalizePortKey(session.portPath) === claim.portKey) {
         session.claimToken = this.claims.claim(groupId, session.portPath, { retainExisting: true }).token;

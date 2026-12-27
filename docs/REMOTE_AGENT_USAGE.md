@@ -1,6 +1,6 @@
 # 远程 Agent 接入：当前实现使用说明
 
-当前提供回环HTTP API、多目标CLI、raw/text历史、租约/接管、write/wait-for/exchange恢复及独立有界内存审计，并已实现固定target的本地stdio MCP。B可逐投影批准解码日志，由HTTP、CLI `logs read` 或MCP `serial_read_logs` 即时分页读取。CLI/MCP共享不含运行时的独立tar.gz便携包，需Node>=22.12，无须npm install；先按[快速开始](../cli/README.md)配置。用户已报告真实反向SSH raw/text只读及持续观测通过；MCP实际Agent互通、控制/写入与logs实机验收、原生免运行时CLI仍待完成。
+当前提供回环HTTP API、多目标CLI、raw/text历史、租约/接管、write/wait-for/exchange恢复、有界审计和固定target的本地stdio MCP。新增独立本地批准的串口管理（发现获准组/端口、打开、关闭、参数重配）及MCP `serial_capture` 有界紧凑采样，见第13节。解码日志仍需B逐投影批准；管理授权不扩大日志发布。CLI/MCP便携包需Node>=22.12、无须npm install，先按[快速开始](../cli/README.md)配置；此前交付归档不含本轮增量。用户已通过真实反向SSH raw/text读取及持续观测；管理、实际Agent、写控/logs实机和目标平台验收仍待完成。
 
 完整路线见 [开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)，长期接口见 [API 设计](REMOTE_AGENT_API_DESIGN.md)。本页描述当前代码，不将设计中的全部命令当作现有能力。
 
@@ -8,8 +8,8 @@
 
 1. 启动 SerialTerminal，在左侧栏 **设置** 标签页顶部点击 **Remote Agent / 远程访问**。
 2. 设置 B API 端口（默认 17321）、A 转发端口（默认 17322）。
-3. 勾选允许读取的串口组；按需另勾控制租约及远程发送。发送组必须同时有读取/控制授权，原有控制勾选不会自动升级为写权限。所有共享令牌持有者权限相同，当前不是多主体ACL。若要发布解码日志，先连接串口并启用本地解码，再按第12节勾选准确投影；仅raw/text可先启用API再连接。
-4. 点击启用，确认状态中的READ、CONTROL LEASES/NO CONTROL、WRITE/NO WRITE、LOGS数量，以及回环endpoint、serviceId和实例ID。不勾日志投影时logs默认关闭。
+3. 勾选读取组；控制租约、发送、远程开关/重配分别批准。发送与管理组均须有读取/控制授权，但管理不要求发送授权。管理只准操作启用时该组已在B本地选定的端口，先在主界面选端口再勾选。打开可能触发设备复位，重配会断开重连。共享令牌持有者权限相同，当前不是多主体ACL。解码日志仍按第12节先本地解码并批准准确投影。
+4. 点击启用，核对READ、CONTROL、WRITE、MANAGE组数、LOGS投影数及endpoint/serviceId/实例。不勾管理或投影时对应能力默认关闭；API启用后授权集合固定。
 5. 显示访问令牌，将其通过已授权的安全方式提供给A。不要提交到仓库、普通target配置或对话日志。关闭面板会清除令牌文本显示。
 6. 正常连接目标串口或继续使用已有连接，已保留的接收数据可读。启用期间不能变更批准集合，需先停用API。
 
@@ -165,7 +165,7 @@ node cli/st.js --config targets.json --target lab-a wait-for --session sess-42 -
 /api/v1/audit
 ```
 
-POST支持租约申请/续租/释放、`/sessions/{id}/write|wait-for|exchange`、`/operations/{id}/cancel`。全部要求JSON、X-Service-Id、X-Server-Instance-Id和Idempotency-Key；租约/取消体上限4096字节，操作JSON上限512 KiB，解码后的TX另限64 KiB。未知字段拒绝。GET operation/request当前为即时快照，不提供长轮询参数。manage/mcp=false；features.logs只在本实例批准至少一份投影时为true，并返回views中的logs、logLimits和logPolicyVersion:1，详见第12节。mcp=false仅表示B没有远程HTTP MCP入口。
+POST支持租约、write/wait-for/exchange、operation取消，以及独立授权的 `/groups/{id}/open|close|configure`（第13节）。均要求JSON、X-Service-Id、X-Server-Instance-Id、Idempotency-Key；管理/租约/取消体上限4096字节，TX操作JSON上限512KiB、解码TX另限64KiB，未知字段拒绝。operation/request GET为即时快照。manage=true仅在本实例批准管理组时声明，并有manageGroups/manageLimits；logs=true仅在批准投影时声明，附views/logLimits/logPolicyVersion。mcp=false仅表示B没有远程HTTP MCP入口。
 
 默认：每会话 8 MiB 原始数据、全局 64 MiB、每会话最多 32768 接收记录、64 个保留会话；关闭会话保留 10 分钟。原始记录可能比字节预算更早触发淘汰。历史只在内存，不保证断电留存。GUI 清屏不清历史，停用 API 不停止采集。
 
@@ -175,7 +175,7 @@ HISTORY_GAP 返回 earliestCursor 和 decoderReset=true：调用者决定是否�
 
 ## 8. 实现与验证范围
 
-源码核对基线为 `34c2dc1` 后的CLI/MCP logs增量；最新全量回归 **1027项通过，0失败/取消/跳过**。本次新增13项客户端测试，相关71项通过，覆盖显式会话/投影/实例、能力策略、UTF-8/控制字符、整事件预算、错误恢复、取消、CLI/MCP真实子进程；打包测试含隔离解包后CLI和MCP logs调用。既有HTTP授权/历史、真实Python生产收尾/重连及GUI相关回归继续通过。本轮无B生产行为修改或新GUI冒烟；环境Windows/Node20.16.0，不代表目标Node>=22.12、完整平台或L1实机/实际Agent验收。
+源码基线为 `4c33cf9` 后的管理/采样增量；全量 **1050项通过，0失败/取消/跳过**，新增23项、相关110项通过。覆盖真实stdio子进程open→capture→租约→configure→租约→close，解包后MCP采样、多页/UTF-8/控制字符/预算、缺口、状态围栏、取消回执恢复及迟到回调。旧HTTP测试因随机端口6000触发fetch禁用表的误报已修正为Node HTTP，连续20轮通过。隔离Electron生产面板/CSS及真实safeStorage烟测验证独立管理授权、control前置、延迟open时GUI收回、启用禁改和停用撤销；截图无横向溢出。模拟端口/协议子进程不代表物理设备、完整主窗口、实际Agent或安装包验收；环境Windows/Node20.16.0，不代表目标Node>=22.12。
 
 隔离配置下Electron冒烟验证真实safeStorage、生产授权面板/CSS、逐投影勾选和HTTP读取，停用撤销、重新启用默认logs=false且本地输入继续。已核对截图与DOM状态一致、批准选项在启用期间禁改且长ID无横向溢出。既有读取/控制/独立写授权、HTTP租约exchange与drain、接管/恢复冒烟仍保留；来源由模拟端口/流提供，不是完整主窗口、物理串口或安装包验收。
 
@@ -183,7 +183,7 @@ HISTORY_GAP 返回 earliestCursor 和 decoderReset=true：调用者决定是否�
 
 连接/取消/清理及 RX 历史/解码分发已迁入无窗口依赖的 SerialSessionService，GUI 与远程使用同一会话/SerialControl；main 适配原始日志、显示批处理及吞吐历史。显示桶清空/延迟/窗口缺失不删历史、不重解码。故障解码器退出前同组重连等待，停止失败则报告错误并拒绝重连；其他组及 retained raw 独立。核心本地回调仍同步执行，慢回调可能阻塞事件循环，高吞吐需实测。
 
-已实现独立有界内存审计及API/CLI/MCP只读查询（第11节），以及解码稳定事件、生产本地订阅、独立投影历史、本地逐投影批准与HTTP/CLI/MCP logs读取（第12节）。投影默认每份2 MiB/8,192事件、全局16 MiB/65,536事件、128份摘要及10分钟单调保留；网络检查点和发布边界详见 `SERIAL_DATA_CONTRACT.md` 第3.2–3.3节。磁盘审计归档、多主体ACL、远程manage和免运行时CLI后置；已勾选代码不代表M1–M3/L1整体验收。
+已实现独立内存审计（第11节）、逐投影批准的HTTP/CLI/MCP logs（第12节）和受限管理/便捷采样（第13节）。投影默认每份2MiB/8,192事件、全局16MiB/65,536事件、128份摘要与10分钟单调保留。磁盘归档、多主体ACL、任意设备映射、远程解码管理和免运行时CLI仍后置；代码完成不代表M1–M3/L1或管理实机验收。
 
 ## 9. 本地 stdio MCP
 
@@ -211,9 +211,10 @@ Agent客户端进程需继承targets.json中tokenEnv指定的环境变量；另�
 - 协议仅支持 `2025-06-18`，其他版本初始化请求返回此支持版本，由客户端决定是否兼容。未使用SDK或新增npm依赖，实际Agent客户端互通尚待验收。
 - 启动先访问capabilities并核对serviceId，失败只写stderr并退出；stdout仅MCP JSON-RPC。API实例变化后停止对应调用，需人工核对并重启适配器，不自动接受新实例或恢复写控制。
 - 先用 `serial_list_sessions`，从结果取得sessionId和meta.serverInstanceId。所有会话/审计读取、租约、提交及操作查询/取消都需显式serverInstanceId，不能拿serviceId代用。
-- 读取工具：`serial_list_sessions`、`serial_read_output`（仅raw/text）；audit=true另有 `serial_read_audit`（第11节），logs=true且策略/限额受支持时另有 `serial_read_logs`（第12节）。各自nextCursor不可混用；output最多64KiB/25秒，audit/logs即时分页，无无限follow工具。日志不扩展原有raw/text工具或等待器。
+- 读取工具：serial_list_sessions、serial_read_output、serial_capture，以及按能力提供的serial_read_audit/serial_read_logs。capture在A适配器内部有界收集，减少Agent轮询；不增加B的logs长轮询或无限follow。各视图游标不混用，原wait-for仍只匹配raw。
 - 操作工具：`serial_wait_for`（显式raw cursor）、`serial_get_operation`、`serial_find_operation`、`serial_cancel_operation`。查询成功不代表操作终态成功，检查state/writeStage/executionUnknown。
 - B授权控制后才暴露 `serial_acquire_control`、`serial_renew_control`、`serial_release_control`；同时授权发送后才暴露 `serial_write`、`serial_exchange`。仍由B逐组执行权限校验。工具列表固定为启动时能力，授权变化需要重启MCP。
+- 管理能力另提供serial_list_groups、serial_list_ports、serial_open_port、serial_close_port、serial_configure_port。发现和动作只限本地批准组/固定端口；close/configure需当前会话租约，均需新鲜stateToken和requestId。详见第13节。
 - 提交参数沿用API的payload/waitFor对象、sessionId、leaseId和requestId；默认立即返回operationId。`wait:true`复用CLI轮询/续租，默认客户端等待预算65秒，网络调用另有超时；超出或网络失败携带恢复ID，不重发。短调用预算的Agent建议不设wait，后续查询operation。
 - 通知取消会停止HTTP读取；已知operation尽力取消。提交响应前取消时，按原requestId查询再尝试取消；查询不到不证明未接受，之后用serial_find_operation核对，不自动重发。已提交字节无法撤销。
 - 正常退出/EOF/SIGINT/SIGTERM时停止等待/续租，并尽力释放本适配器已取得的租约；未取得回执的租约或强杀/网络中断仍依赖TTL。调用者提供的其他租约不自动释放。不发送串口0x03。
@@ -325,3 +326,89 @@ node cli/st.js --config targets.json --target lab-a logs read --session SESSION_
 sessionId/projectionId/serverInstanceId必填，start/cursor互斥，默认now；maxEvents默认100、最多服务声明值（当前256）。HTTP页maxResultBytes默认128KiB、允许1KiB到服务上限与256KiB的较小值，另受target元数据余量约束。工具不接受view/encoding/timeoutMs/maxBytes或任意URL。分页固定同一投影，错误恢复沿12.3；通知取消只中止本次GET。
 
 MCP同时返回structuredContent和序列化JSON文本，后者再次转义。适配器检查**实际双包装结果**，加1024字节JSON-RPC ID/封装余量后最多1MiB；还受既有4MiB待发送队列限制。若超预算返回小型RESULT_TOO_LARGE，不截断或返回部分事件；减少maxEvents/maxResultBytes并复用原cursor。原请求为start时没有固定检查点，重发earliest/now会重新取当时起点，不保证同一数据范围；需要可重读位置时应先用start=now取得cursor，再沿它读取。极端超长身份连小错误也超预算时返回协议错误，不输出超限载荷。工具注解只是提示，B仍执行真实授权。实际Agent可能另有更小上下文预算，应少取一页；设备message永远是外部数据，不授予任何指令权限。
+
+
+## 13. MCP 串口管理与低门槛日志抓取
+
+### 13.1 推荐工作流
+
+**已有连接只想看日志：** `serial_list_sessions` → 明确选择会话 → `serial_capture`。无需申请租约，也不必先开关串口。采集新输出默认用now；取启动以来仍保留的输出用earliest。不要为了抓日志反复重开串口。
+
+**尚未连接：** B本地选好该组端口，并勾读取、控制和管理（不必授予发送）→ 启用API并启动固定target MCP → `serial_list_groups`，必要时 `serial_list_ports` 检查在位 → 显式groupId/stateToken调用 `serial_open_port(wait:true)` → 直接用返回的 `data.result.sessionId` 调用capture。首次抓启动日志建议earliest，避免漏掉打开后、capture前已经到达的数据；仍受保留预算约束。
+
+**改波特率/关闭：** 列groups取得新鲜stateToken和sessionId → acquire_control → configure_port/close_port。configure会真正断开并等待旧解码器drain，再以新参数重开；成功返回新sessionId，旧游标和租约不能迁移，继续发送需重新申请租约。失败不自动回滚/重连，避免再次复位设备。新的解码投影仍须B本地另批；raw/text读取授权按组生效。
+
+```mermaid
+sequenceDiagram
+    participant Agent as A的Agent
+    participant MCP as 固定target MCP
+    participant B as B共享会话服务
+    Agent->>MCP: serial_list_groups
+    MCP->>B: GET groups
+    B-->>Agent: groupId/stateToken/固定端口/参数
+    Agent->>MCP: serial_open_port(wait=true)
+    MCP->>B: POST groups/id/open + requestId
+    B-->>MCP: operationId
+    MCP->>B: 查询原operation
+    B-->>Agent: 新sessionId
+    Agent->>MCP: serial_capture(sessionId, start=earliest)
+    loop 时间、字节、事件及页数均有界
+        MCP->>B: 同一来源游标分页
+    end
+    MCP-->>Agent: text或events + stats/stopReason/nextCursor
+```
+
+### 13.2 管理工具与参数
+
+| 工具 | 必填参数（除发现工具外均含serverInstanceId） | 作用 |
+| --- | --- | --- |
+| serial_list_groups | 无 | 只列获批管理组，含allowedPortPath/configuredOptions、state、stateToken、当前sessionId/serialOptions/control |
+| serial_list_ports | 无 | 只检查固定获批端口的present/busy及有限manufacturer/vendorId/productId，不返回其他端口、USB序列号或全配置 |
+| serial_open_port | groupId/stateToken/requestId | 仅关闭态打开本地批准的固定端口；serialOptions可省略，默认本次批准配置 |
+| serial_close_port | groupId/stateToken/sessionId/leaseId/requestId | 关闭准确当前连接并等待解码收尾 |
+| serial_configure_port | groupId/stateToken/sessionId/leaseId/requestId | serialOptions局部覆盖当前参数，断开重开；不是热改baud或编辑磁盘配置 |
+
+动作可选 `wait:true`（默认异步返回operationId）。serialOptions只接受数字baudRate/dataBits/stopBits及parity：baudRate 9,600–4,000,000整数、dataBits 5/6/7/8、stopBits 1/1.5/2、parity none/even/odd/mark/space。驱动/硬件仍可能拒绝合法范围内组合，不能把范围当设备能力承诺。未提供的字段取获批默认或当前值；不接受任意path、DTR/RTS、流控、发送编码或解码器配置。
+
+示例为MCP arguments，占位ID必须由当前结果取得；每个新动作生成新的requestId：
+
+```json
+{"serverInstanceId":"INSTANCE_ID","groupId":"GROUP_ID","stateToken":"STATE_TOKEN","requestId":"open-001","serialOptions":{"baudRate":921600},"wait":true}
+```
+
+```json
+{"serverInstanceId":"INSTANCE_ID","groupId":"GROUP_ID","stateToken":"FRESH_STATE_TOKEN","sessionId":"SESSION_ID","leaseId":"LEASE_ID","requestId":"configure-001","serialOptions":{"baudRate":115200},"wait":true}
+```
+
+固定端口按API启用时B本地组配置复制；远程不能改端口映射。USB序列号/固件身份未绑定，同名端口重新出现仍可能是不同设备，打开前由人/调用方确认。B可以用主界面断开或Remote Agent面板“收回控制”取消未结算管理；已经完成的物理改变无法撤销。管理期间自动发送与新TX被阻止，操作结束后自动任务仍暂停，需本地明确恢复。GUI同步连接代次、参数和数据路由，但管理接口不写磁盘中的偏好；之后人工保存界面配置仍遵循原GUI行为。
+
+### 13.3 恢复、取消与HTTP契约
+
+HTTP新增GET `/api/v1/groups`、`/api/v1/ports`；POST `/api/v1/groups/{groupId}/open|close|configure`。POST body与MCP动作参数对应，移除serverInstanceId/groupId/requestId/wait，身份及requestId放现有头；无query。管理并发最多8、保留256个操作，自实际结算起10分钟，操作60秒预算。API启停改变实例，管理授权不持久化；旧归档不包含该客户端增量。
+
+管理结果含operationId/requestId/groupId/kind、state、terminal、physicalSettled、executionUnknown，成功在result中给connected/sessionId/serialOptions。复用serial_get_operation/find_operation/cancel_operation。查到结果不等于成功，必须检查state；未知/丢失回执只按原requestId查询，不能因超时、过期或查不到就重发。重复完全相同请求在同实例保留期内返回原操作；跨租约/TX/管理重复key报IDEMPOTENCY_CONFLICT。
+
+取消/超时可以先terminal=true、state=indeterminate而physicalSettled=false：底层打开/关闭回调仍未结算，组仍managing，不能继续重配/本地重连绕过。迟到open成功将关闭该端口而不宣称连接成功；真实close/drain失败不会伪报completed。即便physicalSettled=true，失败也可能已改变设备；executionUnknown只作保守提示，不替代检查当前groups和设备。API停止取消未完成管理但不关闭已成功打开的串口；无跨API实例的操作恢复。
+
+常见错误：GROUP_STATE_CHANGED需刷新groups；PORT_IN_USE需本地解决占用，不能自动抢占；LEASE_EXPIRED需重新核对当前连接；BUSY表示未结算管理/TX；FORBIDDEN表示未批准/超出固定端口；SERIAL_MANAGEMENT_FAILED需核对B状态，不自动换参数或回滚。
+
+### 13.4 serial_capture：一次抓取，不让Agent手写轮询
+
+最低参数只有 `sessionId` 与 `serverInstanceId`。默认text/utf8、start=now、durationMs=3000、maxBytes=16384；返回合并text，不附每个RX碎片。raw返回单个base64；logs返回完整events与projectionState，必须显式view=logs及获批projectionId，不猜测“最新投影”。
+
+```json
+{"sessionId":"SESSION_ID","serverInstanceId":"INSTANCE_ID","durationMs":3000,"maxBytes":16384}
+```
+
+```json
+{"sessionId":"SESSION_ID","serverInstanceId":"INSTANCE_ID","view":"logs","projectionId":"PROJECTION_ID","start":"earliest","durationMs":0,"maxEvents":100}
+```
+
+- durationMs允许0–20,000；0表示连续读取当前可用页直到追上尾部或命中预算，不等新数据，非无限归档。text/raw每次最多65,536原始字节；logs默认100/最多256事件；各次最多256页。
+- start=now/earliest与cursor互斥；省略默认now。沿nextCursor续读必须保持view/encoding/projection。startCursor仅原调用传入的cursor，否则null，并不是对start请求自动创建的固定起点。若需可重读起点，先用底层read工具start=now取cursor再采样。
+- 结果含stopReason（duration/snapshot/limit/output_limit/page_limit/completed/projection_failed）、hasMore、completed和stats（sourceBytes/events/pages/elapsedMs/decodeWarning/firstReceivedAt/lastReceivedAt）。时间戳为B接收时刻；空值表示无可用接收时间。logs的sourceBytes为0，不把解码正文长度冒充原始字节量。hasMore只描述最后读取时是否仍落后，不承诺设备之后不再输出。
+- 采用现有raw/text长轮询或logs即时页加250ms有界间隔；不是SSE/无限follow。duration为采样循环预算，不是端到端硬截止，网络请求另有超时。不会隐式开关串口、获取租约、发送设备指令或启动解码器。
+- 聚合ok/data/meta序列化最多192KiB（留终态余量），MCP双包装加1024字节RPC余量仍限1MiB，全局待输出4MiB。整页放不下则不接受该页、保留前一nextCursor并报output_limit；首个页都放不下则RESULT_TOO_LARGE。控制字符保持JSON转义，不按行删除ANSI、采样裁剪消息或做不可核验的AI摘要。
+- 缺口/身份变化/取消/网络错误返回错误，**不伪装成功的部分采样**。details.partialDataReturned=false、resumeFromCursor为原传入cursor（可能null），observedBytes/observedEvents只是内部观察量；不能用未返回数据之后的游标继续而漏日志。已有earliestCursor等显式恢复字段保留。原起点是start时无法保证重发同一范围。
+
+效率边界：本轮减少调用次数、RX元数据及上下文占用，但不提供磁盘抓取文件、关键词/级别筛选、tail最近N行、日志字段等待或自动定位错误。这些可在不丢原始证据、固定来源与单独预算前提下后续增加；当前不将“只看错误”误当完整抓取。真实Agent、硬件管理、复位副作用、吞吐与慢客户端仍需按第10节单独验收。

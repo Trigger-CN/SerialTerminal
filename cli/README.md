@@ -136,3 +136,16 @@ node cli/st.js --config targets.json --target lab logs read --session SESSION_ID
 ```
 
 start与cursor互斥，默认now；只即时整事件分页，不自动follow、跨投影或跳gap/超大事件。每页默认100/最多256事件，HTTP预算默认128KiB、最小1KiB；CLI成功JSON行最多1MiB，HTTP上限为服务上限与扣target/换行余量后的本地上限较小值。MCP页最多256KiB，实际双结果包装含RPC余量限1MiB。超预算不裁剪message；减少事件数/调整允许预算并复用原起点。原output raw/text与wait-for不变，日志不授予租约或发送权限。完整错误/显式恢复、MCP参数和实机L1待验清单见 `docs/REMOTE_AGENT_USAGE.md` 第12节。
+
+
+## MCP 管理与一键采样
+
+当前源码另有 `serial_list_groups`、`serial_list_ports`、`serial_open_port`、`serial_close_port`、`serial_configure_port` 和 `serial_capture`，此前已交付归档不含本增量。没有新增CLI manage命令；用上述stdio MCP入口或文档中的HTTP契约。B本地先给分组选择准确端口，再单独勾选读取、控制与管理（不必授予发送）；管理只准该固定端口，默认关闭。打开可能复位设备，改波特率会断开重开并换sessionId；关闭/重配必须持当前控制租约，日志新投影不继承发布批准。
+
+只抓已有连接：list_sessions→明确选择sessionId→serial_capture。默认UTF-8文本、新输出3秒/16KiB，返回合并text、统计/结束原因与nextCursor；Agent不用手写轮询。读当前保留输出可用 `start:"earliest",durationMs:0`。logs仍需显式view/projection；不自动选设备、不隐式开串口、不做日志指令执行。需要连接时先list_groups取得stateToken，open_port(wait:true)成功直接返回新sessionId，再capture。短预算Agent可异步提交后get/find查询，不因网络超时重发。
+
+```json
+{"sessionId":"SESSION_ID","serverInstanceId":"INSTANCE_ID","durationMs":3000,"maxBytes":16384}
+```
+
+管理状态围栏/恢复与capture参数、预算、故障处理见 `docs/REMOTE_AGENT_USAGE.md` 第13节。能力已通过模拟端口、真实stdio子进程和隔离Electron授权面板测试，不代表真实硬件/实际Agent、目标Node>=22.12或平台验收。

@@ -113,14 +113,24 @@ class SerialControl {
     this.revoke(session, state, 'released');
     return this.describe(state);
   }
+  pauseAutomation(groupId) {
+    const session = this.getSession(groupId);
+    if (!session) return;
+    const state = this.state(session); state.automationPaused = true;
+    this.changed(session, state, 'automation-paused');
+  }
   takeLocal(groupId) {
-    const session = this.current(groupId), state = this.state(session);
+    const session = this.getSession(groupId);
+    if (!session) throw apiError('SERIAL_NOT_OPEN', 'Serial port is not open', 409);
+    session.remoteManagement?.cancel();
+    const state = this.state(session);
     this.revoke(session, state, 'taken-local');
     return this.describe(state);
   }
   resumeAutomation(groupId) {
     const session = this.current(groupId), state = this.state(session);
     this.expire(session, state);
+    if (session.remoteManagement) throw apiError('BUSY', 'Wait for serial management to settle before resuming automation', 409);
     if (state.lease) throw apiError('CONTROL_REMOTE', 'Take local control before resuming automation', 409);
     state.automationPaused = false;
     this.changed(session, state, 'automation-resumed');
@@ -165,6 +175,7 @@ class SerialControl {
     let session, state;
     try {
       session = this.current(request.groupId); state = this.state(session); check(session, state);
+      if (session.remoteManagement) throw apiError('BUSY', 'Serial management is changing this connection', 409);
       if (request.sessionId !== undefined && request.sessionId !== session.sessionId) throw apiError('STALE_SERIAL_SESSION', 'Serial connection has changed', 409);
       if (state.pending >= 128 || state.bytes + bytes.length > 1024 * 1024) throw apiError('BUSY', 'Serial write queue is full', 409);
     } catch (error) { return Promise.resolve({ ok: false, code: error.code, message: error.message }); }
@@ -174,6 +185,7 @@ class SerialControl {
       let submitted = false;
       try {
         if (session.port !== port || session.sessionId !== connection || session.cleanupComplete) throw apiError('STALE_SERIAL_SESSION', 'Serial connection has changed', 409);
+        if (session.remoteManagement) throw apiError('BUSY', 'Serial management changed before write submission', 409);
         if (state.generation !== generation) throw apiError('CONTROL_CHANGED', 'Control changed before write submission', 409);
         check(session, state);
         await new Promise((resolve, reject) => {

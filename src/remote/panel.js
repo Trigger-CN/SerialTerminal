@@ -10,6 +10,9 @@ function mountRemotePanel(root, ipcRenderer) {
     <fieldset><legend>授权串口组 / Authorized groups</legend><div class="remote-groups"></div></fieldset>
     <fieldset><legend>允许申请控制租约 / Allow control leases</legend><div class="remote-control-groups"></div></fieldset>
     <fieldset><legend>允许远程发送 / Allow serial writes</legend><div class="remote-write-groups"></div></fieldset>
+    <fieldset><legend>允许远程开关和重配 / Allow serial management</legend>
+      <p>需同时批准控制租约；仅管理启用时本地配置的端口。打开端口可能触发设备复位；改参数会断开重连。自动任务保持暂停，日志新投影不继承批准。</p>
+      <div class="remote-manage-groups"></div></fieldset>
     <fieldset><legend>发布指定解码投影 / Publish selected log projections</legend>
       <p>额外开放已保留及后续解码输出，可能含敏感设备文本。只批准所选投影和字段策略；切换、重试、重连不继承。变更须停用再启用，原始读取授权不等于日志发布。</p>
       <div class="remote-log-projections"></div></fieldset>
@@ -26,13 +29,13 @@ function mountRemotePanel(root, ipcRenderer) {
   const dialog = get('dialog'), message = get('.remote-message');
   async function refresh() {
     const state = await ipcRenderer.invoke('remote-api-status');
-    for (const [selector, selected] of [['.remote-groups', state.authorizedGroups], ['.remote-control-groups', state.controlGroups], ['.remote-write-groups', state.writeGroups]]) {
+    for (const [selector, selected] of [['.remote-groups', state.authorizedGroups], ['.remote-control-groups', state.controlGroups], ['.remote-write-groups', state.writeGroups], ['.remote-manage-groups', state.manageGroups]]) {
       const groups = get(selector); groups.replaceChildren();
       for (const group of state.groups) {
         const label = document.createElement('label'), checkbox = document.createElement('input');
         checkbox.type = 'checkbox'; checkbox.value = group.id; checkbox.disabled = state.enabled;
         checkbox.checked = selected?.includes(group.id) || false;
-        label.append(checkbox, document.createTextNode(group.name)); groups.append(label);
+        label.append(checkbox, document.createTextNode(selector === '.remote-manage-groups' ? `${group.name} · ${group.portPath || '请先本地选择端口'}` : group.name)); groups.append(label);
       }
     }
     const projections = get('.remote-log-projections'); projections.replaceChildren();
@@ -49,7 +52,7 @@ function mountRemotePanel(root, ipcRenderer) {
     get('.remote-disable').disabled = !state.enabled;
     get('.remote-rotate').disabled = state.enabled;
     get('.remote-status').textContent = state.enabled
-      ? `READ + ${state.controlGroups?.length ? 'CONTROL LEASES' : 'NO CONTROL'} + ${state.writeGroups?.length ? 'WRITE' : 'NO WRITE'} + LOGS: ${state.logPublications?.length || 0} projections\n${state.endpoint}\nserviceId: ${state.serviceId}\ninstance: ${state.serverInstanceId}\nSSH: -L 127.0.0.1:${state.forwardedPort}:127.0.0.1:${new URL(state.endpoint).port}`
+      ? `READ + ${state.controlGroups?.length ? 'CONTROL LEASES' : 'NO CONTROL'} + ${state.writeGroups?.length ? 'WRITE' : 'NO WRITE'} + MANAGE: ${state.manageGroups?.length || 0} groups + LOGS: ${state.logPublications?.length || 0} projections\n${state.endpoint}\nserviceId: ${state.serviceId}\ninstance: ${state.serverInstanceId}\nSSH: -L 127.0.0.1:${state.forwardedPort}:127.0.0.1:${new URL(state.endpoint).port}`
       : 'Disabled / 已停用（重启默认关闭）';
   }
   function renderControls(state) {
@@ -57,12 +60,12 @@ function mountRemotePanel(root, ipcRenderer) {
     for (const session of state.sessions || []) {
       const row = document.createElement('p'), control = session.control || {};
       const seconds = Math.max(0, Math.ceil((control.expiresAt - Date.now()) / 1000));
-      row.append(document.createTextNode(`${session.groupId} · ${session.portPath} · ${control.mode === 'remote' ? `${control.controller} (${seconds}s)` : 'Local / 本地'}${control.automationPaused ? ' · 自动任务已暂停' : ''} `));
+      row.append(document.createTextNode(`${session.groupId} · ${session.portPath} · ${session.managing ? '远程管理中 / Managing' : control.mode === 'remote' ? `${control.controller} (${seconds}s)` : 'Local / 本地'}${control.automationPaused ? ' · 自动任务已暂停' : ''} `));
       const local = document.createElement('button'); local.textContent = '收回控制 / Take local';
-      local.disabled = control.mode !== 'remote';
+      local.disabled = control.mode !== 'remote' && !session.managing;
       local.onclick = () => action(async () => { await ipcRenderer.invoke('serial-control-local', { groupId: session.groupId }); await updateControls(); });
       const resume = document.createElement('button'); resume.textContent = '恢复自动任务 / Resume';
-      resume.disabled = control.mode === 'remote' || !control.automationPaused;
+      resume.disabled = session.managing || control.mode === 'remote' || !control.automationPaused;
       resume.onclick = () => action(async () => { await ipcRenderer.invoke('serial-control-resume', { groupId: session.groupId }); await updateControls(); });
       row.append(local, resume); list.append(row);
     }
@@ -83,6 +86,7 @@ function mountRemotePanel(root, ipcRenderer) {
       groups: [...form.querySelectorAll('.remote-groups input:checked')].map(input => input.value),
       controlGroups: [...form.querySelectorAll('.remote-control-groups input:checked')].map(input => input.value),
       writeGroups: [...form.querySelectorAll('.remote-write-groups input:checked')].map(input => input.value),
+      manageGroups: [...form.querySelectorAll('.remote-manage-groups input:checked')].map(input => input.value),
       logPublications: [...form.querySelectorAll('.remote-log-projections input:checked')].map(input => JSON.parse(input.value)) });
     await refresh();
   });

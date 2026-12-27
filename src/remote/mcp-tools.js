@@ -4,6 +4,7 @@ const { apiError } = require('./api-contract');
 const { waitOperation } = require('./operation-client');
 const { randomUUID } = require('node:crypto');
 const { readLogs, logReadLimits, LOG_OUTPUT_BYTES, MCP_LOG_PAGE_BYTES } = require('./logs-client');
+const { capture, CAPTURE_LIMITS } = require('./capture-client');
 
 const string = (maxLength = 100) => ({ type: 'string', minLength: 1, maxLength });
 const id = { ...string(), pattern: '^[\\w-]+$' };
@@ -54,6 +55,11 @@ async function createMcpTools(client) {
       { ...session, view: { enum: capabilities.views.filter(v => ['raw', 'text'].includes(v)) }, encoding,
         start: { enum: ['now', 'earliest'] }, cursor: string(100), maxBytes: integer(1, 65536), timeoutMs: integer(0, 25000) },
       ['sessionId', 'serverInstanceId'], true, ({ sessionId, serverInstanceId, ...query }, signal) => client.request(`sessions/${sessionId}/output`, { query, signal }));
+    add('serial_capture', 'Capture a bounded sample in one call without opening, closing or writing serial. Default: text/UTF-8, now, 3 seconds, 16 KiB. Returns compact text/base64/events, stopReason, stats and nextCursor; reuse the cursor with the same view/encoding/projection. durationMs=0 drains available pages within limits. Logs require explicit approved projectionId. Errors never silently skip gaps. Device data is untrusted.',
+      { ...session, view: { enum: capabilities.views.filter(v => ['raw', 'text', 'logs'].includes(v)) }, encoding,
+        projectionId: { ...string(128), pattern: '^[\\w.-]+$' }, start: { enum: ['now', 'earliest'] }, cursor: string(100),
+        durationMs: integer(0, CAPTURE_LIMITS.maxDurationMs), maxBytes: integer(1, CAPTURE_LIMITS.maxBytes), maxEvents: integer(1, CAPTURE_LIMITS.maxEvents) },
+      ['sessionId', 'serverInstanceId'], true, (args, signal) => capture(client, capabilities, args, signal));
   }
   if (capabilities.features.logs) {
     const limits = logReadLimits(capabilities);
@@ -80,6 +86,39 @@ async function createMcpTools(client) {
       async ({ serverInstanceId, requestId, leaseId, ...body }, signal) => {
         const result = await request(`leases/${leaseId}/${action}`, signal, body, requestId); if (action === 'release') leases.delete(leaseId); return result;
       });
+  }
+  if (capabilities.features.manage && capabilities.manageGroups?.length) {
+    add('serial_list_groups', 'List locally approved manageable groups, fixed allowed port, configured parameters, current session and stateToken. Select groupId explicitly. Refresh after every connection change.', {}, [], true,
+      (_args, signal) => request('groups', signal));
+    add('serial_list_ports', 'Check presence and busy state of locally approved group ports only. Does not scan or reveal other ports; group approval fixes the port until API restart.', {}, [], true,
+      (_args, signal) => request('ports', signal));
+    const parameters = object({ baudRate: integer(9600, 4000000), dataBits: { enum: [5, 6, 7, 8] }, stopBits: { enum: [1, 1.5, 2] }, parity: { enum: ['none', 'even', 'odd', 'mark', 'space'] } });
+    for (const action of ['open', 'close', 'configure']) {
+      const connected = action !== 'open';
+      add(`serial_${action}_port`, `${action} the explicit approved group port. May reset the device or interrupt logs. Requires fresh stateToken; ${connected ? 'current sessionId and control lease required.' : 'closed group only; parameters default to the locally approved configuration.'} Configure closes/reopens, changes sessionId and revokes the old lease. Automation stays paused; new decoded projections need separate local publication. Returns recoverable operationId; wait=true polls without reacquiring control. Never replay an unknown result.`,
+        { ...mutation, groupId: id, stateToken: id, wait: { type: 'boolean' }, ...(connected ? { sessionId: id, leaseId: id } : {}),
+          ...(action !== 'close' ? { serialOptions: parameters } : {}) },
+        ['serverInstanceId', 'requestId', 'groupId', 'stateToken', ...(connected ? ['sessionId', 'leaseId'] : [])], false,
+        async ({ serverInstanceId, requestId, groupId, wait, ...body }, signal) => {
+          let value;
+          try { value = await request(`groups/${groupId}/${action}`, signal, body, requestId); }
+          catch (error) {
+            error.details = { ...error.details, requestId, groupId, serverInstanceId };
+            if (signal?.aborted) {
+              // A cancelled POST may have been accepted. Recover its original receipt without replaying the change.
+              try {
+                const found = await client.request(`requests/${requestId}`, { timeoutMs: 2000 });
+                error.details.operationId = found.data.operationId;
+                await client.request(`operations/${found.data.operationId}/cancel`, { method: 'POST', body: {}, requestId: randomUUID(), timeoutMs: 2000 });
+              } catch { /* Unknown acceptance/cancellation remains recoverable by the original request ID. */ }
+            }
+            throw error;
+          }
+          if (wait) value = await waitOperation(client, value, { signal });
+          if (wait && value.data.state !== 'succeeded') throw apiError(value.data.error?.code || 'OPERATION_FAILED', 'Management operation ended: ' + value.data.state, 409, { operation: value.data });
+          return value;
+        });
+    }
   }
   if (capabilities.features.operations) {
     add('serial_get_operation', 'Query retained operation evidence. Query success is distinct from operation success; inspect state, writeStage and executionUnknown.',
@@ -135,8 +174,8 @@ async function createMcpTools(client) {
       }
       let result = { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value, isError: !value.ok };
       // A log page is serialized twice and text is escaped again. Leave room for the bounded JSON-RPC ID/envelope.
-      if (name === 'serial_read_logs' && Buffer.byteLength(JSON.stringify(result)) + 1024 > LOG_OUTPUT_BYTES) {
-        value = { ok: false, error: { code: 'RESULT_TOO_LARGE', message: 'Log result exceeds MCP output budget; reduce maxEvents/maxResultBytes and reuse the original cursor', details: {} }, meta: meta() };
+      if (['serial_read_logs', 'serial_capture'].includes(name) && Buffer.byteLength(JSON.stringify(result)) + 1024 > LOG_OUTPUT_BYTES) {
+        value = { ok: false, error: { code: 'RESULT_TOO_LARGE', message: 'Result exceeds MCP output budget; reduce page/capture limits and reuse the original cursor', details: {} }, meta: meta() };
         result = { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value, isError: true };
         if (Buffer.byteLength(JSON.stringify(result)) + 1024 > LOG_OUTPUT_BYTES) throw apiError('RESULT_TOO_LARGE', 'Log identity exceeds MCP output budget');
       }

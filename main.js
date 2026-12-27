@@ -3140,6 +3140,7 @@ const logCodecService = createLogCodecService({
 const remoteService = createRemoteService({
   ipcMain, safeStorage, userData: app.getPath('userData'), getWindow: () => mainWindow,
   getGroups: () => currentConfig.serialGroups || [], getControl: () => serialControl,
+  getSerialService: () => serialService, listPorts: () => SerialPort.list(),
   getSessions: () => [...serialSessions.values()], projectionHistory: logCodecService.projectionHistory
 });
 
@@ -3152,6 +3153,12 @@ const serialService = new SerialSessionService({
     session.outputBuckets = new Map();
     session.outputFlushScheduled = false;
     resetThroughputState(session);
+  },
+  onRemoteState: (session, state, options) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('serial-remote-state', {
+      groupId: session.groupId, state, sessionId: session.connectionSessionId, requestId: options.requestId,
+      path: options.path, serialOptions: { baudRate: options.baudRate, dataBits: options.dataBits, stopBits: options.stopBits, parity: options.parity }
+    });
   },
   beforeConnect: session => {
     const groupId = session.groupId;
