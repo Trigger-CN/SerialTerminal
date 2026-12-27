@@ -8,6 +8,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { build } = require('../scripts/package-cli');
 const { SerialHistory } = require('../src/serial/serial-history');
+const { ProjectionHistory } = require('../src/log-codecs/projection-history');
 const { createApiServer } = require('../src/remote/api-server');
 const { run } = require('../cli/st');
 
@@ -32,6 +33,8 @@ test('portable archive contains only allowlisted clients and works extracted awa
   assert.equal(fs.existsSync(path.join(clientDirectory, 'node_modules')), false);
   assert.equal(fs.existsSync(path.join(clientDirectory, 'main.js')), false);
   assert.equal(fs.existsSync(path.join(clientDirectory, 'src/remote/api-server.js')), false);
+  assert.equal(fs.existsSync(path.join(clientDirectory, 'src/log-codecs')), false);
+  assert.equal(fs.existsSync(path.join(clientDirectory, 'src/remote/logs-client.js')), true);
   for (const file of Object.keys(manifest.files).filter(name => name.endsWith('.md'))) {
     const text = fs.readFileSync(path.join(clientDirectory, file), 'utf8');
     for (const [, link] of text.matchAll(/\]\(([^)]+)\)/g)) {
@@ -48,7 +51,10 @@ test('portable archive contains only allowlisted clients and works extracted awa
   const history = new SerialHistory();
   const id = history.open({ groupId: 'a', portPath: 'COM3' }); history.push(id, Buffer.from('设备 READY>'));
   const token = 'x'.repeat(64);
-  const api = createApiServer({ history, token, serviceId: 'package-test', groups: ['a'], port: 0 });
+  const projectionHistory = new ProjectionHistory(), projectionId = 'package-projection';
+  projectionHistory.append({ schemaVersion: 1, sessionId: id, projectionId, eventSeq: '1', kind: 'codec-state', state: 'ready', origin: 'host' });
+  projectionHistory.append({ schemaVersion: 1, sessionId: id, projectionId, eventSeq: '2', kind: 'log', origin: 'device', records: [{ recordIndex: 0, message: '解码日志', ending: 'lf' }] });
+  const api = createApiServer({ history, projectionHistory, logPublications: [{ sessionId: id, projectionId, policyVersion: 1 }], token, serviceId: 'package-test', groups: ['a'], port: 0 });
   const info = await api.start(); t.after(() => api.stop());
   const config = path.join(extracted, 'targets.json');
   fs.writeFileSync(config, JSON.stringify({ targets: { lab: { endpoint: info.endpoint, expectedServiceId: 'package-test', tokenEnv: 'CLI_PACKAGE_TOKEN' } } }));
@@ -70,6 +76,14 @@ test('portable archive contains only allowlisted clients and works extracted awa
     child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr }));
   });
   assert.equal(audited.code, 0, audited.stderr); assert.equal(JSON.parse(audited.stdout).data.events[0].action, 'started');
+  const logs = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, '--config', config, '--target', 'lab', 'logs', 'read', '--instance', info.serverInstanceId, '--session', id, '--projection', projectionId, '--start', 'earliest'], {
+      cwd: extracted, env: { ...process.env, CLI_PACKAGE_TOKEN: token, NODE_PATH: '' }
+    });
+    let stdout = '', stderr = ''; child.stdout.on('data', bytes => { stdout += bytes; }); child.stderr.on('data', bytes => { stderr += bytes; });
+    child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr }));
+  });
+  assert.equal(logs.code, 0, logs.stderr); assert.equal(JSON.parse(logs.stdout).data.events[1].records[0].message, '解码日志');
   const mcp = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script, '--config', config, '--target', 'lab', 'mcp', 'serve', '--stdio'], {
       cwd: extracted, env: { ...process.env, CLI_PACKAGE_TOKEN: token, NODE_PATH: '' }
@@ -77,7 +91,7 @@ test('portable archive contains only allowlisted clients and works extracted awa
     let stdout = '', stderr = '';
     child.stdout.on('data', bytes => {
       stdout += bytes;
-      if (stdout.split('\n').filter(Boolean).length >= 3) child.stdin.end();
+      if (stdout.split('\n').filter(Boolean).length >= 4) child.stdin.end();
     });
     child.stderr.on('data', bytes => { stderr += bytes; });
     child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr }));
@@ -85,13 +99,15 @@ test('portable archive contains only allowlisted clients and works extracted awa
       { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'package-test', version: '1' } } },
       { jsonrpc: '2.0', method: 'notifications/initialized' },
       { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'serial_list_sessions', arguments: {} } },
-      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'serial_read_audit', arguments: { serverInstanceId: info.serverInstanceId, start: 'earliest', maxEvents: 1 } } }
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'serial_read_audit', arguments: { serverInstanceId: info.serverInstanceId, start: 'earliest', maxEvents: 1 } } },
+      { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'serial_read_logs', arguments: { serverInstanceId: info.serverInstanceId, sessionId: id, projectionId, start: 'earliest' } } }
     ]) child.stdin.write(JSON.stringify(message) + '\n');
   });
   assert.equal(mcp.code, 0, mcp.stderr); assert.equal(mcp.stderr, '');
   const messages = mcp.stdout.trim().split('\n').map(line => JSON.parse(line));
   assert.equal(messages.find(message => message.id === 2).result.structuredContent.data[0].sessionId, id);
   assert.equal(messages.find(message => message.id === 3).result.structuredContent.data.events[0].action, 'started');
+  assert.equal(messages.find(message => message.id === 4).result.structuredContent.data.events[1].records[0].message, '解码日志');
 });
 
 test('check requires an explicit target, never chooses a session and rejects unexpected write options', async t => {

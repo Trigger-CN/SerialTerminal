@@ -123,3 +123,16 @@ node cli/st.js --config targets.json --target lab audit read --instance INSTANCE
 ```
 
 后续传 `--cursor 返回的nextCursor`，不同时传 --start；默认 now，只取得尾部检查点。每页默认100/最多256项，并受64KiB审计data页预算约束。审计记录允许列表的控制/请求/操作/物理写入元数据，不复制令牌、leaseId或TX/RX正文；共享令牌持有者共用可见范围。每实例最多4096项/2MiB/10分钟，API重启不保留，缺口明确报AUDIT_GAP。不能据记录缺失推断未执行或重发。详细字段、检查点和限制见 `docs/REMOTE_AGENT_USAGE.md` 第11节。
+
+## 只读解码日志
+
+当前源码支持独立 `logs read` 和MCP `serial_read_logs`，需要当前B逐投影本地批准及新客户端构建；之前两个已交付0.1.2归档不变，不含此增量。B先打开串口/本地解码，在API停用时选择可读组和准确session/projection/policy=1，再启用。批准开放已保留与未来敏感设备文本，切换/重试/重连的新投影不继承，撤销需停API。
+
+从显式target的capabilities和sessions list核对身份/实例及已发布投影，替换下面占位符：
+
+```sh
+node cli/st.js --config targets.json --target lab logs read --session SESSION_ID --projection PROJECTION_ID --instance INSTANCE_ID --start earliest --max-events 100 --max-result-bytes 131072 --json
+node cli/st.js --config targets.json --target lab logs read --session SESSION_ID --projection PROJECTION_ID --instance INSTANCE_ID --cursor LOGS_NEXT_CURSOR --json
+```
+
+start与cursor互斥，默认now；只即时整事件分页，不自动follow、跨投影或跳gap/超大事件。每页默认100/最多256事件，HTTP预算默认128KiB、最小1KiB；CLI成功JSON行最多1MiB，HTTP上限为服务上限与扣target/换行余量后的本地上限较小值。MCP页最多256KiB，实际双结果包装含RPC余量限1MiB。超预算不裁剪message；减少事件数/调整允许预算并复用原起点。原output raw/text与wait-for不变，日志不授予租约或发送权限。完整错误/显式恢复、MCP参数和实机L1待验清单见 `docs/REMOTE_AGENT_USAGE.md` 第12节。

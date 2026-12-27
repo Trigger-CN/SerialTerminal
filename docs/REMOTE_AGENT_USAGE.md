@@ -1,6 +1,6 @@
 # 远程 Agent 接入：当前实现使用说明
 
-当前提供回环HTTP API、多目标CLI、raw/text历史、租约/接管、write/wait-for/exchange恢复及独立有界内存审计，并已实现固定target的本地stdio MCP基础适配器。B现可逐投影批准解码日志，通过HTTP即时分页读取；CLI/MCP logs命令/工具尚未接入。CLI/MCP共享不含运行时的独立tar.gz便携包，需Node>=22.12，无须npm install；先按[快速开始](../cli/README.md)配置。用户已报告真实反向SSH raw/text只读及持续观测通过；MCP实际Agent互通、控制/写入与logs实机验收、原生免运行时CLI仍待完成。
+当前提供回环HTTP API、多目标CLI、raw/text历史、租约/接管、write/wait-for/exchange恢复及独立有界内存审计，并已实现固定target的本地stdio MCP。B可逐投影批准解码日志，由HTTP、CLI `logs read` 或MCP `serial_read_logs` 即时分页读取。CLI/MCP共享不含运行时的独立tar.gz便携包，需Node>=22.12，无须npm install；先按[快速开始](../cli/README.md)配置。用户已报告真实反向SSH raw/text只读及持续观测通过；MCP实际Agent互通、控制/写入与logs实机验收、原生免运行时CLI仍待完成。
 
 完整路线见 [开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)，长期接口见 [API 设计](REMOTE_AGENT_API_DESIGN.md)。本页描述当前代码，不将设计中的全部命令当作现有能力。
 
@@ -175,7 +175,7 @@ HISTORY_GAP 返回 earliestCursor 和 decoderReset=true：调用者决定是否�
 
 ## 8. 实现与验证范围
 
-源码核对基线为 `ecfb873` 后的S7B本地发布授权与HTTP logs增量；最新全量回归 **1014项通过，0失败/取消/跳过**。本次新增11项HTTP/读者/生产集成测试，相关88项通过：默认关闭、准确批准、完整UTF-8封装、缺口/超大显式恢复、本地/网络/raw/audit检查点隔离与过期/实例撤销、未批准后继隐藏，含真实Python JSONL生产收尾/重连。既有稳定事件、历史、审计、操作恢复、CLI/MCP及GUI相关回归继续通过。环境Windows/Node20.16.0，不代表目标Node>=22.12、完整平台或L1实机/实际Agent验收。
+源码核对基线为 `34c2dc1` 后的CLI/MCP logs增量；最新全量回归 **1027项通过，0失败/取消/跳过**。本次新增13项客户端测试，相关71项通过，覆盖显式会话/投影/实例、能力策略、UTF-8/控制字符、整事件预算、错误恢复、取消、CLI/MCP真实子进程；打包测试含隔离解包后CLI和MCP logs调用。既有HTTP授权/历史、真实Python生产收尾/重连及GUI相关回归继续通过。本轮无B生产行为修改或新GUI冒烟；环境Windows/Node20.16.0，不代表目标Node>=22.12、完整平台或L1实机/实际Agent验收。
 
 隔离配置下Electron冒烟验证真实safeStorage、生产授权面板/CSS、逐投影勾选和HTTP读取，停用撤销、重新启用默认logs=false且本地输入继续。已核对截图与DOM状态一致、批准选项在启用期间禁改且长ID无横向溢出。既有读取/控制/独立写授权、HTTP租约exchange与drain、接管/恢复冒烟仍保留；来源由模拟端口/流提供，不是完整主窗口、物理串口或安装包验收。
 
@@ -183,7 +183,7 @@ HISTORY_GAP 返回 earliestCursor 和 decoderReset=true：调用者决定是否�
 
 连接/取消/清理及 RX 历史/解码分发已迁入无窗口依赖的 SerialSessionService，GUI 与远程使用同一会话/SerialControl；main 适配原始日志、显示批处理及吞吐历史。显示桶清空/延迟/窗口缺失不删历史、不重解码。故障解码器退出前同组重连等待，停止失败则报告错误并拒绝重连；其他组及 retained raw 独立。核心本地回调仍同步执行，慢回调可能阻塞事件循环，高吞吐需实测。
 
-已实现独立有界内存审计及API/CLI/MCP只读查询（第11节），以及解码稳定事件、生产本地订阅、独立有界投影历史、本地逐投影批准与HTTP logs读取（第12节）。投影默认每份2 MiB/8,192事件、全局16 MiB/65,536事件、128份摘要及10分钟单调保留；完整结果分页、独立网络检查点与发布边界详见 `SERIAL_DATA_CONTRACT.md` 第3.2–3.3节。CLI/MCP日志读取尚未接入；磁盘审计归档、多主体ACL、远程manage和免运行时CLI后置。实机、Agent、平台和桌面包门槛见第10节，已勾选代码不代表M1–M3/L1整体验收。
+已实现独立有界内存审计及API/CLI/MCP只读查询（第11节），以及解码稳定事件、生产本地订阅、独立投影历史、本地逐投影批准与HTTP/CLI/MCP logs读取（第12节）。投影默认每份2 MiB/8,192事件、全局16 MiB/65,536事件、128份摘要及10分钟单调保留；网络检查点和发布边界详见 `SERIAL_DATA_CONTRACT.md` 第3.2–3.3节。磁盘审计归档、多主体ACL、远程manage和免运行时CLI后置；已勾选代码不代表M1–M3/L1整体验收。
 
 ## 9. 本地 stdio MCP
 
@@ -211,7 +211,7 @@ Agent客户端进程需继承targets.json中tokenEnv指定的环境变量；另�
 - 协议仅支持 `2025-06-18`，其他版本初始化请求返回此支持版本，由客户端决定是否兼容。未使用SDK或新增npm依赖，实际Agent客户端互通尚待验收。
 - 启动先访问capabilities并核对serviceId，失败只写stderr并退出；stdout仅MCP JSON-RPC。API实例变化后停止对应调用，需人工核对并重启适配器，不自动接受新实例或恢复写控制。
 - 先用 `serial_list_sessions`，从结果取得sessionId和meta.serverInstanceId。所有会话/审计读取、租约、提交及操作查询/取消都需显式serverInstanceId，不能拿serviceId代用。
-- 读取工具：`serial_list_sessions`、`serial_read_output`（当前仅raw/text）；audit=true时另有 `serial_read_audit`（第11节）。分页沿用各自nextCursor；output最多64KiB/25秒，audit即时返回，不提供无限follow工具。即使B声明logs=true，本次也未添加MCP日志工具或扩展serial_read_output为logs。
+- 读取工具：`serial_list_sessions`、`serial_read_output`（仅raw/text）；audit=true另有 `serial_read_audit`（第11节），logs=true且策略/限额受支持时另有 `serial_read_logs`（第12节）。各自nextCursor不可混用；output最多64KiB/25秒，audit/logs即时分页，无无限follow工具。日志不扩展原有raw/text工具或等待器。
 - 操作工具：`serial_wait_for`（显式raw cursor）、`serial_get_operation`、`serial_find_operation`、`serial_cancel_operation`。查询成功不代表操作终态成功，检查state/writeStage/executionUnknown。
 - B授权控制后才暴露 `serial_acquire_control`、`serial_renew_control`、`serial_release_control`；同时授权发送后才暴露 `serial_write`、`serial_exchange`。仍由B逐组执行权限校验。工具列表固定为启动时能力，授权变化需要重启MCP。
 - 提交参数沿用API的payload/waitFor对象、sessionId、leaseId和requestId；默认立即返回operationId。`wait:true`复用CLI轮询/续租，默认客户端等待预算65秒，网络调用另有超时；超出或网络失败携带恢复ID，不重发。短调用预算的Agent建议不设wait，后续查询operation。
@@ -232,7 +232,7 @@ Agent客户端进程需继承targets.json中tokenEnv指定的环境变量；另�
 5. **M3 实际 Agent**：选定客户端并按第 9 节启动 MCP，完成初始化、工具列举、显式会话读取、受控 exchange、取消/结果查询、错误目标拒绝和实例重启处理；确认 stdout 无诊断混入，退出租约按回执/TTL 收尾。协议子进程测试不能代替此项。
 6. **S2/S8 平台及安装包**：在要求的 Node >=22.12、Windows/Linux 环境用解包 CLI 复现；B 安装桌面包后验证 safeStorage、API 开关、Python/解码资源、完整窗口和收尾。记录高吞吐/慢读的持续时间、速率、内存/淘汰及 GUI 行为，区分显示丢弃与 raw 历史缺口。
 
-独立审计已通过预算、缺口、权限/字段排除、写入结算及CLI/MCP自动化；实机受控流程中还需核对其关联事件。S7B已实现稳定事件、独立历史、本地逐投影批准与HTTP读取；CLI/MCP logs待接入，L1仍需另验GUI/API一致、保留/缺口、配置切换/重试/重连不继承、旧投影drain、第三方字段/路径脱敏和只读不启动脚本。HTTP自动化不替代该验收。
+独立审计已通过预算、缺口、权限/字段排除、写入结算及CLI/MCP自动化；实机受控流程中仍需核对关联事件。S7B已实现稳定事件、独立历史、本地逐投影批准与HTTP/CLI/MCP只读分页；L1仍需另验GUI/API一致、保留/缺口、配置切换/重试/重连不继承、旧投影drain、第三方字段/路径脱敏和只读不启动脚本。自动化/协议子进程不替代该验收。
 
 ## 11. 读取独立审计事件
 
@@ -252,9 +252,9 @@ node cli/st.js --config targets.json --target lab-a audit read --instance INSTAN
 - 取消后晚到的物理回调/drain 可另记 operationTerminal=true 的写入证据，原 operation 终态不变；驱动排空不证明设备业务成功。
 - 审计只在内存，API 重启新建 journal；stop 在旧本地 journal 写 stopped 后关闭 API，无法再通过网络取该事件。没有磁盘归档、跨重启延续或 GUI 审计查看器。记录缺失、过期或被淘汰不证明未执行，不能据此重发未知操作。
 
-## 12. 发布并通过HTTP读取解码日志
+## 12. 发布并读取解码日志
 
-本节需要包含当前增量的B源码/构建。已交付旧CLI归档保持不变，本次不重新分发；当前源码CLI/MCP也还没有logs命令/工具。以下是HTTP接口示例，不是新增CLI命令。
+需要当前B和客户端源码/构建。已交付的旧只读/MCP归档保持不变，不含后续审计及本次logs客户端；本轮没有新交付包。先在B本地批准投影，再用CLI/MCP或HTTP读取，不会自动启用解码或获得写权限。
 
 ### 12.1 B：准确选择发布投影
 
@@ -298,3 +298,30 @@ API生成的sessionId可直接用于此路径；不要用端口名替代。成�
 - `PROJECTION_EVENT_TOO_LARGE`（413）表示稳定流已用诊断标记代替超大单元，携eventSeq、可用sourceRange及显式nextCursor。原游标重读仍失败；前页可能先返回标记之前的事件。只有明确接受该缺失后才选后继游标，不自动跳过。
 - 本实例未批准任何投影时logs为FORBIDDEN（403）；未授权/过期会话为SESSION_NOT_FOUND（404）；未批准、已淘汰或会话不匹配投影统一PROJECTION_NOT_FOUND（404），不泄露未批准投影是否存在，不静默退回raw/text。
 - 投影历史与raw分别淘汰；raw字节已淘汰不影响仍保留日志，但原会话元数据过期后不能经网络绕过会话授权读取本地暂存投影。没有磁盘归档、跨实例游标恢复或无限保留保证。
+
+### 12.4 CLI：固定投影的有限分页
+
+先按12.1批准，再执行capabilities和sessions list，核对目标、服务身份和当前实例；从会话projections复制明确投影。替换所有ID占位符：
+
+```sh
+node cli/st.js --config targets.json --target lab-a logs read --session SESSION_ID --projection PROJECTION_ID --instance INSTANCE_ID --start earliest --max-events 100 --max-result-bytes 131072 --json
+node cli/st.js --config targets.json --target lab-a logs read --session SESSION_ID --projection PROJECTION_ID --instance INSTANCE_ID --cursor LOGS_NEXT_CURSOR --max-events 100 --json
+```
+
+每次命令先GET capabilities并核对显式instance，读取响应仍核对serviceId/serverInstanceId；实例不同即停止，不重新信任。仅接受版本1字段策略，核对响应session/projection/policy及完整页形状。不推断唯一/最新投影；target仍按显式选项或人配置的defaultTarget选择。
+
+默认100/最多256事件；`--max-result-bytes`约束HTTP完整JSON，默认128KiB，下限1KiB，上限为服务上限与本地1MiB扣除target字段及换行开销后的较小值。超出参数报INVALID_ARGUMENT，不静默调低显式值；最终成功stdout为单个JSON行，最多1MiB。设备控制字符保持JSON转义，不直接执行。
+
+只有 `logs read`，没有logs follow/NDJSON/encoding/max-bytes/timeout-ms/租约或日志匹配。原output read/follow仍只raw/text。失败无自动重试、跳gap、跳超大标记或跨投影；PROJECTION_GAP退出4，RESULT_TOO_LARGE/PROJECTION_EVENT_TOO_LARGE等API错误退出7，权限3，参数2，身份/实例/游标4，网络6，取消130。恢复检查点仍按12.3由调用者明确选择；预算不足可减事件数或在允许范围增大字节预算，复用原起点，不拼接被裁剪message。
+
+### 12.5 MCP：serial_read_logs
+
+启动时B声明logs=true、views含logs、logPolicyVersion=1且限额受支持，才增加独立只读工具 `serial_read_logs`；B默认无批准时不列出该工具。固定target和实例、停用重启后重新核对规则不变。示例参数（ID需替换）：
+
+```json
+{"sessionId":"SESSION_ID","projectionId":"PROJECTION_ID","serverInstanceId":"INSTANCE_ID","start":"earliest","maxEvents":100,"maxResultBytes":131072}
+```
+
+sessionId/projectionId/serverInstanceId必填，start/cursor互斥，默认now；maxEvents默认100、最多服务声明值（当前256）。HTTP页maxResultBytes默认128KiB、允许1KiB到服务上限与256KiB的较小值，另受target元数据余量约束。工具不接受view/encoding/timeoutMs/maxBytes或任意URL。分页固定同一投影，错误恢复沿12.3；通知取消只中止本次GET。
+
+MCP同时返回structuredContent和序列化JSON文本，后者再次转义。适配器检查**实际双包装结果**，加1024字节JSON-RPC ID/封装余量后最多1MiB；还受既有4MiB待发送队列限制。若超预算返回小型RESULT_TOO_LARGE，不截断或返回部分事件；减少maxEvents/maxResultBytes并复用原cursor。原请求为start时没有固定检查点，重发earliest/now会重新取当时起点，不保证同一数据范围；需要可重读位置时应先用start=now取得cursor，再沿它读取。极端超长身份连小错误也超预算时返回协议错误，不输出超限载荷。工具注解只是提示，B仍执行真实授权。实际Agent可能另有更小上下文预算，应少取一页；设备message永远是外部数据，不授予任何指令权限。

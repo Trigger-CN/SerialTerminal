@@ -1,6 +1,6 @@
 # 串口原始数据、日志解码与远程读取共用契约
 
-状态：已实现独立连接/RX核心、raw/text有界历史、精确来源、安全run轮换、版本1稳定投影及独立有界历史。新增B本地逐投影发布授权和HTTP logs分页，默认关闭；CLI/MCP logs读取和L1整体验收尚未完成。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，适配器进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
+状态：独立连接/RX核心、raw/text有界历史、精确来源、安全run轮换、版本1稳定投影及独立有界历史已落地。B本地逐投影批准后支持HTTP/CLI/MCP logs即时分页，默认不发布；L1整体验收仍未完成。HTTP/CLI/MCP入口以 `REMOTE_AGENT_API_DESIGN.md` 为准，进程协议与固件资源加载以 `LOG_CODEC_EXTENSION_DESIGN.md` 为准。
 
 ## 1. 审核结论与共用范围
 
@@ -17,7 +17,7 @@
 | 流控 | 共用有界队列/历史基础设施和缺口约定 | 远端慢读不阻塞真实串口；插件慢处理有独立回退策略 |
 | 取消/权限 | 由各自服务调用明确入口并产生可观察状态 | 取消一次读取不停止全局解码；写租约不授权执行代码 |
 
-下图的raw/text、本地解码、稳定事件、投影历史及显式授权后的HTTP logs已实现；A侧CLI/MCP logs命令仍待接入，不能据结构图推断L1整体验收通过。
+下图raw/text、本地解码、稳定事件、独立历史及显式批准后的HTTP/CLI/MCP logs已实现，不据结构图或自动化推断L1整体验收通过。
 
 ```mermaid
 flowchart TB
@@ -33,7 +33,7 @@ flowchart TB
     Publish --> API["带实例隔离检查点的HTTP logs"]
     History --> API
     Text --> API
-    API --> Clients["SSH隧道 → A客户端<br/>CLI/MCP logs待接入"]
+    API --> Clients["SSH隧道 → A固定target CLI/MCP<br/>显式投影/实例与输出预算"]
 ```
 
 ## 2. 共同原始源与编号
@@ -143,6 +143,12 @@ RX ended、draining与completed分别记录。failed后的迟到事件在剩余�
 - GET必须先通过会话组授权，再核对具体投影批准。会话未授权或已过期为SESSION_NOT_FOUND（404）；未批准/已淘汰/不匹配投影均为PROJECTION_NOT_FOUND（404），不泄露投影是否存在；本实例logs未启用为FORBIDDEN（403）。缺口/超限/游标错误沿第3.2节映射为HTTP。
 - HTTP成功页直接返回第3.2节完整封装，按隐藏未批准后继后的实际事件/摘要计量UTF-8字节，含apiVersion/serviceId/serverInstanceId。没有再套data一层。当前只支持即时分页，不接受timeoutMs/encoding/maxBytes或动态字段策略配置。
 
+### 3.4 A侧CLI/MCP日志读取
+
+A共用纯Node logs-client，不携B解码/历史模块，不在读取时运行Python。CLI `logs read`和MCP `serial_read_logs`显式固定sessionId、projectionId及serverInstanceId，核对服务身份、policy=1、限额和完整页投影。旧raw/text工具及wait-for语义不变；无logs长轮询/follow或自动跨投影。
+
+maxResultBytes计量HTTP完整JSON；CLI默认128KiB、最小1KiB，上限取服务上限与本地1MiB减target/换行开销后的较小值。MCP页最多256KiB，并另检查实际structuredContent+JSON文本双包装、再次转义和1024字节RPC余量后不超过1MiB。显式参数超限拒绝；最终包装超限报小型RESULT_TOO_LARGE（极端错误身份也超限则协议错误），不裁剪事件或输出部分游标。调用者可减少maxEvents/预算并复用原起点；gap/超大标记仍必须明确接受后才恢复，无自动重试。
+
 ## 4. raw / text / logs 与读取游标
 
 保留远程 API 首版的 raw/text 含义，按 capabilities 增加可选 logs 功能，不要求远程第一里程碑等待插件系统完成。
@@ -208,4 +214,4 @@ API read 权限也不应自动扩大为任意解码输出权限：本地适配�
 
 验收补充：GUI/API 对同一投影字段一致；字符与 Pigweed 帧跨包；一帧多记录且分页不重不漏；seq/绝对偏移字符串与run数值映射；codec 切换时 raw cursor 有效而 logs 不跨投影；解码迟到不匹配写前数据；旧连接drain可读而lease已失效；slow reader不阻塞RX；raw与投影分别淘汰；字段脱敏、资源/启动路径不泄漏；无权通过只读请求启动脚本；API禁用不停止本地解码；单条事件膨胀和响应字节/记录双预算。
 
-最近增量验证：新增11项HTTP logs/网络读者测试，相关88项、全量1014项通过，均无失败/取消/跳过；覆盖默认关闭、逐投影批准、未批准后继隐藏、完整UTF-8预算、实例/视图/本地检查点隔离、缺口/超大恢复，含真实Python JSONL生产服务→HTTP→drain/重连流程。隔离Electron真实safeStorage、生产面板/CSS勾选/启停/撤销及截图通过，无横向溢出。环境Windows/Node20.16.0；CLI/MCP logs、真实硬件/安装包/实际Agent及完整S2/S7B/L1验收仍未完成，既有反向SSH raw/text读取证据独立保留。
+最近增量验证：新增13项CLI/MCP日志客户端测试，相关71项、全量1027项通过，均无失败/取消/跳过；含显式身份/策略/投影、UTF-8/控制字符、完整页/MCP双包装预算、取消、缺口/超大恢复和真实CLI/MCP子进程，含隔离解包后执行。此前真实Python生产HTTP/drain/重连与隔离Electron真实safeStorage/生产面板/CSS截图证据保留；本轮不新增B行为或GUI验收。环境Windows/Node20.16.0；真实硬件/安装包/Node22平台/实际Agent及完整S2/S7B/L1仍待验收，既有反向SSH raw/text持续观测独立保留。

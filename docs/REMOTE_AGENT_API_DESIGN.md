@@ -1,6 +1,6 @@
 # SerialTerminal API + CLI/MCP 远程 Agent 接入设计
 
-状态核对基线：`ecfb873` 后的S7B本地发布授权与HTTP logs增量。回环API、CLI读写/租约/操作恢复、有界内存审计、Node便携分发及本地stdio MCP已实现，见[使用说明](REMOTE_AGENT_USAGE.md)。稳定事件、独立有界历史、逐投影本地批准及HTTP logs读取已接生产服务；CLI/MCP logs仍待接入。用户已通过Linux反向SSH物理串口raw/text读取及持续观测；完整M1–M3/L1验收仍未通过。本文保留标明为后续的设计；状态以[开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)为准，免运行时原生CLI尚未实现。
+状态核对基线：`34c2dc1` 后的S7B CLI/MCP logs增量。回环API、CLI读写/租约/操作恢复、有界审计、Node便携分发和stdio MCP已实现，见[使用说明](REMOTE_AGENT_USAGE.md)。稳定事件、有界历史、逐投影本地批准及HTTP/CLI/MCP logs已接入；客户端固定投影/实例并限制输出。用户已通过Linux反向SSH物理串口raw/text读取与持续观测；完整M1–M3/L1验收仍未通过。标明后续的设计不代表现有能力，状态以[开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)为准；免运行时原生CLI未实现。
 
 ## 1. 目标与结论
 
@@ -496,6 +496,7 @@ st --config targets.json --target lab-a check --json
 st --config targets.json --target lab-a sessions list --json
 st --config targets.json --target lab-a output read --session sess-42 --start earliest --view text --encoding utf8 --json
 st --config targets.json --target lab-a output follow --session sess-42 --cursor TEXT_CURSOR --view text --encoding utf8 --format ndjson
+st --config targets.json --target lab-a logs read --session sess-42 --projection PROJECTION_ID --instance srv-9 --start earliest --max-events 100 --max-result-bytes 131072 --json
 st --config targets.json --target lab-a control acquire --session sess-42 --instance srv-9 --request-id acquire-001 --ttl-ms 30000 --json
 st --config targets.json --target lab-a exchange --session sess-42 --instance srv-9 --lease LEASE --request-id exchange-001 --text AT --newline crlf --expect-text OK --timeout-ms 3000 --wait --json
 st --config targets.json --target lab-a operation get --instance srv-9 --id op-7 --json
@@ -512,6 +513,10 @@ st --config targets.json --target lab-a control release --instance srv-9 --lease
 - 提交加 --wait 时立即续租至 30 秒，此后每 10 秒续租，每 500ms 查询；独立 acquire 不后台续租。不加 --wait 只返回已接受操作。
 - 当前没有自动重试/重连，包括只读 follow。失败后保存 operationId/requestId，先核对身份/实例再查询原结果；HISTORY_GAP 由调用者决定新起点。
 - Ctrl+C 尽力取消已知 operation，不释放调用者显式提供的租约，需主动 release 或等 TTL；不自动发送 0x03。
+
+logs使用独立 `logs read`，必填session/projection/instance，先核对capabilities再读取，policy固定1。start/cursor互斥，仅即时整事件分页；原output和wait-for仍只原始raw/text，不提供logs follow/NDJSON。共用logs-client校验参数、capability策略/限额及响应身份/投影/完整页形状，无自动跳缺口、超大或后继。
+
+max-result-bytes为HTTP完整JSON预算，默认128KiB、最小1KiB；CLI上限取服务上限与1MiB扣除本地target/换行开销后的较小值，显式超限报参数错误。成功JSON行最多1MiB；B预算不足RESULT_TOO_LARGE，缺口PROJECTION_GAP退出4，超大事件413退出7且保留显式恢复details。客户端不裁剪message，也不把部分事件当完整结果。
 
 ## 10. MCP 适配器
 
@@ -539,7 +544,8 @@ A 的 Agent 客户端启动适配器，适配器连接已经建立的 API 隧道
 | MCP 工具 | API 行为 | 对 Agent 的说明 |
 | --- | --- | --- |
 | `serial_list_sessions` | 列会话 | 先观察并选定 sessionId |
-| `serial_read_output` | 分页/长轮询读 | 返回 nextCursor，不返回无限日志 |
+| `serial_read_output` | raw/text分页/长轮询 | 返回nextCursor，不接受logs或返回无限日志 |
+| `serial_read_logs` | 已发布投影的即时整事件分页 | 仅logs能力且策略1/限额受支持时暴露，必填sessionId/projectionId/serverInstanceId，显式恢复缺口 |
 | `serial_read_audit` | 只读审计分页 | 仅 audit=true 时暴露，必填 serverInstanceId；缺失记录不证明未执行 |
 | `serial_acquire_control` | 申请租约 | 可能暂停人工/自动发送，有副作用 |
 | `serial_renew_control` / `serial_release_control` | 租约管理 | 只操作本主体租约 |
@@ -549,6 +555,8 @@ A 的 Agent 客户端启动适配器，适配器连接已经建立的 API 隧道
 | `serial_get_operation` / `serial_find_operation` / `serial_cancel_operation` | 查询/按requestId恢复/取消 | 取消不撤销设备执行；记录消失不代表未执行 |
 
 连接管理工具 serial_list_ports/open/close 尚未实现；当前始终附着 GUI 已打开的会话。已实现工具按启动时 capabilities/control/write 授权固定列表，B 仍逐组检查；提示注解不承担权限校验。
+
+日志工具HTTP页默认128KiB，maxResultBytes最多服务上限与256KiB的较小值，另受target余量约束。实际MCP结果同时含structuredContent与再次转义的JSON文本，加1024字节RPC ID/封装余量后限1MiB；超限转小型RESULT_TOO_LARGE，不返回部分事件/新游标、不自动补读，调用者减少页预算并复用原起点。连错误身份也超预算时返回协议错误。仍有全局4MiB待发送预算；Agent客户端可另设更小输出上限。
 
 inputSchema 限定枚举、长度、必填字段和 additionalProperties；outputSchema 定义统一结构。结果同时放 structuredContent 和序列化 JSON 文本块；业务失败用 isError 和稳定 code，协议格式错误按当前 JSON-RPC/MCP 实现处理，未依赖 SDK。
 
@@ -610,7 +618,7 @@ inputSchema 限定枚举、长度、必填字段和 additionalProperties；outpu
 
 ## 12. 当前模块边界
 
-当前连接、原始RX分发、历史、发送仲裁和远程适配的模块边界如下；核心已从main提取，本地显示/日志由main适配，稳定日志投影经本地批准后可HTTP读取。详细任务与复用范围见开发计划S2、S7B；CLI/MCP logs仍待接入。
+当前连接、原始RX、历史、发送仲裁和远程适配边界如下；核心已从main提取，本地显示/日志由main适配，稳定投影经B批准后可HTTP/CLI/MCP读取。详细任务见开发计划S2/S7B，代码完成不代表L1验收。
 
 ```text
 src/serial/serial-session-service.js   分组连接/取消/清理、端口占用、原始RX分发，持有SerialControl
@@ -622,6 +630,7 @@ src/log-codecs/                       本地解码宿主/资源、稳定事件�
 src/remote/api-server.js              HTTP路由、认证、边界校验和限额
 src/remote/api-contract.js            读取参数、共享限额和错误构造，非完整响应schema集合
 src/remote/api-client.js              CLI/MCP共用客户端
+src/remote/logs-client.js             A侧日志身份/策略/分页边界及HTTP页预算
 src/remote/mcp-*.js                   A侧本地stdio工具映射和版本协商
 cli/                                 命令解析、JSON/NDJSON展示
 ```
@@ -630,7 +639,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 解码故障回退后也保留旧进程退出等待；finish和同组重连不能越过该收尾。优雅close失败后强制停止，若停止仍失败则明确拒绝finish/切换，由核心原错误通道报告并阻止同组重连，不误报completed；原始历史及其他组不等待该组解码器。该生命周期仍由B本地管理，HTTP logs只读其已存在的事件，不新增远程管理。
 
-当前SerialHistory在解码前编号并传冻结来源回执，DecoderSource保持绝对BigInt与安全run映射、轮换/退出等待。ProjectionStream把已有输出和状态转换为版本1稳定事件（含独立精确eventSeq），生产服务在history.open后绑定公共session，先写入ProjectionHistory再通知本地订阅；不增开解码进程。字段允许列表、跨平台basename、资源摘要和显式超大事件标记已实现；无诊断正文/启动路径，自定义属性不发布，firmwareMatch不由资源valid升级。切换完成旧投影，run轮换保持投影，停止失败不completed。raw-span当前仅来源无正文；GUI/文本日志仍沿原路径。独立历史、逐投影批准、API实例/发布集合隔离和HTTP logs已实现，features.logs按本次批准声明；CLI/MCP logs未接入。详细边界见 `SERIAL_DATA_CONTRACT.md` 第3.1–3.3节。GUI drain/ack不是远程或持久化确认。
+当前SerialHistory在解码前编号并传冻结来源，DecoderSource保持BigInt与安全run映射、轮换/退出等待。ProjectionStream把已有输出/状态转为版本1稳定事件（独立eventSeq），生产服务在history.open后绑定公共session，先入ProjectionHistory再通知本地订阅，不增开进程。字段白名单、basename、资源摘要及超大标记已实现，诊断正文/启动路径/自定义属性不发布，firmwareMatch不由资源valid升级。切换完成旧投影，run轮换保持投影，停止失败不completed；raw-span仅来源无正文。GUI/文本日志原路径不变；HTTP/CLI/MCP logs已接入，features.logs按本次批准声明，A固定投影/实例和有界页。契约见 `SERIAL_DATA_CONTRACT.md` 第3.1–3.3节，GUI drain/ack不是远程或持久化确认。
 
 ## 13. 实施顺序与验收
 
@@ -661,7 +670,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 如启用 logs，另验证 GUI/API 载荷一致、一帧多记录与事件分页、raw/text/logs 各自游标和缺口、解码切换/崩溃、断开后 drain、资源路径与属性脱敏，以及只读请求不会启动或变更脚本。不可把已有 API 验收或 Pigweed 样例解码视为这些扩展已通过。
 
-最新源码回归为Windows/Node20.16.0下 **1014项通过，0失败/取消/跳过**；本次新增11项HTTP/读者/生产集成测试，相关88项通过，覆盖默认关闭、批准副本与隔离、完整UTF-8封装、缺口/超大显式恢复、检查点容量/过期/实例/撤销、未批准后继隐藏及真实Python JSONL收尾/重连。隔离Electron使用真实safeStorage、生产面板/CSS和模拟来源验证批准启停/HTTP读取/默认重置，本次截图与DOM状态一致且无横向溢出；不是完整主窗口、安装包或L1硬件/Agent验收。既有稳定事件、历史、审计、操作、CLI/MCP回归继续通过。用户已确认Linux反向SSH读取COM8/921600及持续观测；未记录Node版本/时长/吞吐，不代表全部真实串口、故障或平台验收。
+最新源码回归为Windows/Node20.16.0下 **1027项通过，0失败/取消/跳过**；新增13项客户端测试，相关71项通过，覆盖身份/策略/投影、整事件UTF-8预算、MCP双包装、控制字符、缺口/超大显式恢复、取消及真实CLI/MCP子进程，含隔离解包后CLI/MCP logs。既有真实Python生产解码→HTTP→drain/重连和隔离Electron真实safeStorage/生产面板/CSS截图证据保留；本轮无B生产更改或新GUI验收。用户已确认Linux反向SSH COM8/921600 raw/text持续观测，未记录Node/时长/吞吐；无新硬件、安装包、目标Node22/平台或实际Agent验收。
 
 ## 14. 已决策与待完成项
 
@@ -669,7 +678,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 待完成内容分开跟踪：
 
-- **剩余代码**：S7B的CLI/MCP logs接入；稳定事件、独立历史/分页、本地逐投影批准、API实例/策略检查点隔离和HTTP读取已实现，L1仍须另验。审计API/CLI/MCP查询已实现；磁盘归档、多主体ACL、免运行时CLI和远程manage按需后置。
+- **基础代码**：S7B稳定事件、独立历史、本地批准、HTTP/CLI/MCP分页、固定实例/投影与客户端预算已完成；先补L1验收。磁盘归档、多主体ACL、免运行时CLI、日志字段等待和远程manage按需后置。
 - **实机验收**：两个真实服务路由、错误目标、SSH/设备故障、受控写入/接管与完整 GUI/高吞吐。
 - **Agent/交付验收**：选定实际 MCP 客户端；Node >=22.12、Windows/Linux 目标平台和 B 桌面安装包。
 - **后续调优依据**：真实吞吐和慢读结果；在明确设备/指令上验证响应条件，设备业务成功规则不硬编码到通用 API。
