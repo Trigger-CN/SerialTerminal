@@ -21,7 +21,7 @@ const SOURCES = [
   ['cli/README.md', 'README.md'],
   ['cli/README.md', 'cli/README.md'],
   ['LICENSE', 'LICENSE'],
-  ...['REMOTE_AGENT_USAGE.md', 'REMOTE_AGENT_API_DESIGN.md', 'REMOTE_AGENT_IMPLEMENTATION_PLAN.md', 'REMOTE_AGENT_SERVER_AI_TEST.md'].map(name => ['docs/' + name, 'docs/' + name])
+  ...['REMOTE_AGENT_USAGE.md', 'REMOTE_AGENT_API_DESIGN.md', 'REMOTE_AGENT_IMPLEMENTATION_PLAN.md', 'REMOTE_AGENT_SERVER_AI_TEST.md', 'REMOTE_AGENT_STANDALONE.md'].map(name => ['docs/' + name, 'docs/' + name])
 ];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -41,6 +41,7 @@ function build(output = path.join(ROOT, 'dist', 'cli')) {
   }
   for (const [source, target] of SOURCES) {
     let bytes = fs.readFileSync(path.join(ROOT, source));
+    if (target === 'README.md') bytes = Buffer.from(bytes.toString('utf8').replaceAll('](../docs/', '](docs/'));
     if (source === 'docs/REMOTE_AGENT_IMPLEMENTATION_PLAN.md') {
       // Keep source-only decoder references explicit without shipping unrelated tools.
       bytes = Buffer.from(bytes.toString('utf8')

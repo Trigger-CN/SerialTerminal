@@ -1,6 +1,6 @@
 # 远程 Agent 接入：当前实现使用说明
 
-当前提供回环HTTP API、多目标CLI、raw/text历史、租约/接管、write/wait-for/exchange恢复、有界审计和固定target的本地stdio MCP。新增独立本地批准的串口管理（发现获准组/端口、打开、关闭、参数重配）及MCP `serial_capture` 有界紧凑采样，见第13节。解码日志仍需B逐投影批准；管理授权不扩大日志发布。CLI/MCP便携包需Node>=22.12、无须npm install，先按[快速开始](../cli/README.md)配置；此前交付归档不含本轮增量。用户已通过真实反向SSH raw/text读取及持续观测；管理、实际Agent、写控/logs实机和目标平台验收仍待完成。
+当前提供回环HTTP API、多目标CLI、raw/text历史、租约/接管、write/wait-for/exchange恢复、有界审计和固定target的本地stdio MCP。新增独立本地批准的串口管理（发现获准组/端口、打开、关闭、参数重配）及MCP `serial_capture` 有界紧凑采样，见第13节。解码日志仍需B逐投影批准；管理授权不扩大日志发布。新增内嵌Node v22.24.0的Linux/Windows x64单文件st，见[独立可执行版](REMOTE_AGENT_STANDALONE.md)；历史源码便携包仍需Node>=22.12、无须npm install。先按[快速开始](../cli/README.md)配置，本文 `node cli/st.js` 可替换为 `./st` 或 `.\st.exe`。用户已报告真实反向SSH raw/text读取、持续观测及API开关串口通过；独立包Linux运行、实际Agent、写控/其他平台验收未因此完成。
 
 完整路线见 [开发计划](REMOTE_AGENT_IMPLEMENTATION_PLAN.md)，长期接口见 [API 设计](REMOTE_AGENT_API_DESIGN.md)。本页描述当前代码，不将设计中的全部命令当作现有能力。
 
@@ -43,7 +43,7 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 
 ## 3. A：配置多个目标
 
-推荐运行 `node scripts/package-cli.js` 或 `npm run dist:cli`，将 `dist/cli/serialterminal-cli-版本.tar.gz` 上传并解压，无须复制整个仓库或执行npm install。包内含启动器、配置模板、CLI/MCP客户端、文档及校验。服务器需Node>=22.12；未捆绑运行时。源码入口为 `cli/st.js`，仅依赖纯Node客户端模块，A不需Electron/串口原生依赖/Python。包内快速开始介绍两条check命令；check仅GET，session必须显式选择。
+无需Node环境时优先选择[st独立可执行平台包](REMOTE_AGENT_STANDALONE.md)，上传解压后直接执行 `./st` 或 `.\st.exe`；SSH/B仍独立配置。维护者用 `scripts/package-st.js` 构建，运行者不需要Node。原 `node scripts/package-cli.js` / `npm run dist:cli` 继续生成 `dist/cli/serialterminal-cli-版本.tar.gz` 源码包：包内含启动器、模板、CLI/MCP客户端、文档及校验，需服务器Node>=22.12，未捆绑运行时。源码入口为 `cli/st.js`，只依赖纯Node客户端模块，A不需Electron/串口原生依赖/Python；check仅GET，session必须显式选择。
 
 在 A 的显式路径建立 targets.json，serviceId 从对应 B 的本地面板核对：
 

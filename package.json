@@ -8,6 +8,7 @@
     "test": "node scripts/run-tests.js",
     "rebuild": "electron-rebuild -f -w serialport,node-pty && node scripts/prepare-node-pty.js",
     "dist:cli": "node scripts/package-cli.js",
+    "dist:st": "node scripts/package-st.js",
     "dist": "electron-builder -c.npmRebuild=false --publish never",
     "dist:win": "electron-builder --win -c.npmRebuild=false --publish never",
     "dist:linux": "electron-builder --linux -c.npmRebuild=false --publish never",
@@ -90,7 +91,8 @@
     "@electron/rebuild": "^3.6.0",
     "cos-nodejs-sdk-v5": "^3.0.0",
     "electron": "^28.3.3",
-    "electron-builder": "^26.7.0"
+    "electron-builder": "^26.7.0",
+    "postject": "1.0.0-alpha.6"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

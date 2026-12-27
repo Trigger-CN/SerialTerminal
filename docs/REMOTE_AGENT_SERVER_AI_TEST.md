@@ -1,6 +1,6 @@
 # 服务器端 AI 测试指南：st CLI + 本地 stdio MCP
 
-本轮 AI 测试包包含审计、解码日志读取、远程串口管理和 `serial_capture`。它是独立纯 Node 客户端，不需要复制整个项目，不需要 `npm install`、Electron、serialport、Python 或 ELF。**服务器需已有 Node.js >=22.12；包内不含 Node 运行时。**
+本指南原 `serialterminal-cli-0.1.2-ai-test.tar.gz` 是纯Node源码客户端，需服务器Node.js>=22.12，不包含运行时；历史交付包保持不变。**无需Node的新平台包**为 `serialterminal-st-版本-linux-x64.tar.gz` / `win-x64.tar.gz`，含内嵌运行时的 `st` / `st.exe`，请先按 [独立可执行版](REMOTE_AGENT_STANDALONE.md) 解压配置；下文 `node cli/st.js` 直接替换为 `./st`（Windows `.\st.exe`），MCP command 改为可执行文件且删除 cli/st.js 参数。客户端不需要Electron、serialport、Python或项目依赖。
 
 A 是运行 AI 的服务器，B 是连接物理串口并运行 SerialTerminal GUI 的电脑。A 只经现有 SSH 隧道访问 B 的回环 API；物理串口仍由 B 唯一持有。`st` 的 shell CLI 与 MCP 共用同一个入口，但管理和便捷采样是 **MCP 工具**，没有 `st open`、`st configure`、`st capture` 这类 shell 子命令。
 

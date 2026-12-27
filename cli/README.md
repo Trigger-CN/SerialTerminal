@@ -1,6 +1,8 @@
-# SerialTerminal CLI 便携测试包
+# SerialTerminal CLI / st 使用入口
 
-本包用于上传到运行 Agent 的服务器（A），访问另一台连接物理串口并运行 SerialTerminal 的电脑（B）。不需要复制整个项目，不需要 npm install、Electron、串口驱动或管理员安装。需要服务器已有 **Node.js >=22.12** 和 SSH 客户端；本包不含 Node 运行时，也不是免运行时的原生可执行文件。
+**无需 Node 的独立可执行版已提供构建支持**：Linux x64 使用 `./st`，Windows x64 使用 `.\st.exe`，平台包名为 `serialterminal-st-版本-平台.tar.gz`，内嵌 Node v22.24.0。解压、令牌设置、MCP 配置和平台限制见 [st 独立可执行版](../docs/REMOTE_AGENT_STANDALONE.md)。下文的 `node cli/st.js` 可直接替换为对应可执行文件。
+
+以下保留原 `serialterminal-cli-版本.tar.gz` **源码便携包**说明：它用于上传到运行 Agent 的服务器（A），访问另一台连接物理串口并运行 SerialTerminal 的电脑（B）。无需复制整个项目或 npm install、Electron、串口驱动、管理员安装，但该源码包仍需 **Node.js >=22.12** 和 SSH 客户端；它不含 Node 运行时，不要与新的 st 独立版混淆。
 
 B 必须运行包含 Remote Agent 功能的当前版本并保持 GUI 运行；旧的正式版若没有该面板，仅上传本 CLI 无法启用远程功能。所有命令始终显式选择 target。首次只测读取即可。
 

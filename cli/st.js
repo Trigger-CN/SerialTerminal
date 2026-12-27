@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
+const { isSea } = require('node:sea');
+const { basename } = require('node:path');
 const { loadConfig, targetEntry, credentialFile, targetClient } = require('../src/remote/target-config');
 const { readToken, saveCredential } = require('../src/remote/credentials');
 const { apiError } = require('../src/remote/api-contract');
@@ -58,7 +60,10 @@ async function run(args, { env = process.env, stdout = process.stdout, stdin = p
   const settingToken = Object.hasOwn(o, 'settoken');
   if (settingToken && (o.help || o['token-stdin'] || (requestedCommand && requestedCommand !== 'credentials set'))) throw apiError('INVALID_ARGUMENT', '--settoken cannot be combined with another command, --help or --token-stdin');
   const command = settingToken ? 'credentials set' : requestedCommand;
-  if (o.help || !command) { stdout.write(HELP); return; }
+  if (o.help || !command) {
+    stdout.write(isSea() ? HELP.replace('SerialTerminal client (Node >= 22.12)', 'SerialTerminal standalone client (Node runtime included)').replaceAll('node cli/st.js', basename(process.execPath)) : HELP);
+    return;
+  }
   const common = ['config', 'target', 'json', ...(command === 'credentials set' ? ['settoken'] : [])];
   const outputOptions = ['session', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'timeout-ms', 'format'];
   const controlOptions = command === 'control acquire' ? ['session', 'instance', 'request-id', 'controller', 'ttl-ms']
