@@ -4,6 +4,12 @@
 
 B 必须运行包含 Remote Agent 功能的当前版本并保持 GUI 运行；旧的正式版若没有该面板，仅上传本 CLI 无法启用远程功能。所有命令始终显式选择 target。首次只测读取即可。
 
+## 本轮服务器 AI 测试入口
+
+本轮重新构建的包包含审计、logs读取、MCP串口管理与serial_capture，旧归档仍保持不变。请优先阅读随包 `docs/REMOTE_AGENT_SERVER_AI_TEST.md`：含校验解压、正向/反向SSH、target与安全凭据、通用MCP配置、可复制给AI的只读/管理测试任务及故障反馈。外部交付名带ai-test，内部仍为开发版0.1.2，请核对BUILD.json/sourceRevision及SHA256。
+
+只测试已有连接时不用授予管理。测试新管理功能时B也必须运行包含 `a77232d` 功能的代码或之后版本，并单独批准管理；仅更新A包不会升级B。管理/便捷采样是MCP工具，不是 `st open` 或 `st capture` shell命令。
+
 ## 1. 上传、解压
 
 将 `serialterminal-cli-0.1.2.tar.gz`（文件名版本随构建变化）上传到服务器，在选定目录执行：

@@ -20,7 +20,7 @@ const SOURCES = [
   ['cli/README.md', 'README.md'],
   ['cli/README.md', 'cli/README.md'],
   ['LICENSE', 'LICENSE'],
-  ...['REMOTE_AGENT_USAGE.md', 'REMOTE_AGENT_API_DESIGN.md', 'REMOTE_AGENT_IMPLEMENTATION_PLAN.md'].map(name => ['docs/' + name, 'docs/' + name])
+  ...['REMOTE_AGENT_USAGE.md', 'REMOTE_AGENT_API_DESIGN.md', 'REMOTE_AGENT_IMPLEMENTATION_PLAN.md', 'REMOTE_AGENT_SERVER_AI_TEST.md'].map(name => ['docs/' + name, 'docs/' + name])
 ];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
