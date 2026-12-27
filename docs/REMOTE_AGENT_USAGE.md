@@ -224,7 +224,7 @@ Agent客户端进程需继承targets.json中tokenEnv指定的环境变量；另�
 
 ## 10. 待执行验收清单
 
-已通过的真实证据仅为用户报告的 Linux A→反向 SSH→B COM8/921600 读取及持续观测。以下任务仍待执行；每次记录 B 代码/安装包来源、A 的 BUILD.json/包 SHA256、系统及 Node 版本、目标/会话/实例、操作步骤和结果，令牌及敏感设备内容不入报告。
+已有真实证据为用户报告的Linux A→反向SSH→B COM8/921600读取及持续观测；本次另报告服务器CLI读日志、API关闭/重开COM8通过。后者不等于设备启动完成（转述重开后读54字节仅证明有输出），也不代表实际MCP、波特率重配、写入/应答或故障恢复通过。尚未提供本次Node/客户端/B版本/包哈希，以下其余任务仍待执行；验收记录需保留版本、身份、步骤和结果，移除令牌及敏感设备内容。
 
 1. **M1 双真实服务路由**：配置 lab-a/lab-b 的不同 A 端口、各自身份和凭据；分别执行 check、sessions list 和显式 session 的 raw/text 读取。确认同名端口仍归正确服务；在隔离测试配置中交换隧道路由或预期 serviceId，应报身份/认证错误，不自动信任。
 2. **M1 隧道中断与补读**：保存 meta、sessionId 和 nextCursor，手动中断/恢复隧道。B 持续采集；A 的 follow 应报错结束。重建后先 check，若实例/会话未变再用原 cursor 补读；淘汰则明确 HISTORY_GAP/CURSOR_INVALID。另测试 API 停启后旧游标失效、物理 session 可保持，串口重连则产生新 sessionId。
@@ -232,6 +232,7 @@ Agent客户端进程需继承targets.json中tokenEnv指定的环境变量；另�
 4. **M2 接管与故障**：在有安全指令的前提下验证两个客户端竞争、TTL 失效、GUI 收回、逐键/粘贴/输入/快捷/周期/自动触发仲裁，以及释放后自动任务保持暂停。验证 POST 回执丢失后只按原 requestId 查询；设备拔插/写后断连、休眠/唤醒不能触发自动补发。
 5. **M3 实际 Agent**：选定客户端并按第 9 节启动 MCP，完成初始化、工具列举、显式会话读取、受控 exchange、取消/结果查询、错误目标拒绝和实例重启处理；确认 stdout 无诊断混入，退出租约按回执/TTL 收尾。协议子进程测试不能代替此项。
 6. **S2/S8 平台及安装包**：在要求的 Node >=22.12、Windows/Linux 环境用解包 CLI 复现；B 安装桌面包后验证 safeStorage、API 开关、Python/解码资源、完整窗口和收尾。记录高吞吐/慢读的持续时间、速率、内存/淘汰及 GUI 行为，区分显示丢弃与 raw 历史缺口。
+7. **S9管理与就绪判断**：已有API关闭/重开基础结果，不重复将其当未测；仍需实际MCP发现/管理/capture、重配、复位副作用、GUI接管及自动发送保持暂停验证。connected只证明串口打开，就绪要有设备方确认标志和观察范围，不能因超时/短输出而自动反复重开；下一轮拟议闭环见[开发计划第16节](REMOTE_AGENT_IMPLEMENTATION_PLAN.md#16-基于服务器反馈的下一轮建议证据驱动调试闭环拟议)。
 
 独立审计已通过预算、缺口、权限/字段排除、写入结算及CLI/MCP自动化；实机受控流程中仍需核对关联事件。S7B已实现稳定事件、独立历史、本地逐投影批准与HTTP/CLI/MCP只读分页；L1仍需另验GUI/API一致、保留/缺口、配置切换/重试/重连不继承、旧投影drain、第三方字段/路径脱敏和只读不启动脚本。自动化/协议子进程不替代该验收。
 
@@ -246,7 +247,7 @@ node cli/st.js --config targets.json --target lab-a audit read --instance INSTAN
 
 替换 INSTANCE_ID 和 AUDIT_NEXT_CURSOR。start 与 cursor 互斥；默认 start=now，只取得当前尾部检查点。earliest 从仍保留的最早事件开始。成功结果 `data` 为 `{events,nextCursor,truncated}`，每页默认 100、最多 256 项，并受 64 KiB 审计 data 页预算约束（外层 HTTP ok/meta 不计入该预算）；truncated=true 时沿 nextCursor 继续。没有过滤、长轮询或 audit follow。MCP 的 `serial_read_audit` 接受 `serverInstanceId`、start/cursor/maxEvents，只有 B 声明 audit 能力才列出。
 
-- 事件类型为 service/request/control/operation/write：API 启停，已认证允许列表 POST 的接受/去重/拒绝，授权组控制变化，操作状态及物理写入阶段/结算。seq 是十进制字符串，receivedAt 为接收时刻的 Unix 毫秒；principal 仅标记 shared-token/local/system，controller 标签不是独立身份。
+- 事件类型为service/request/control/operation/write/management：API启停，已认证允许列表POST的接受/去重/拒绝，授权组控制变化，操作状态、物理写入及管理阶段/结算。seq是十进制字符串，receivedAt为接收时刻Unix毫秒；principal仅标记shared-token/local/system，controller标签不是独立身份。
 - 元数据只含允许列表 ID/分组、控制代次、状态、错误码、长度和 TX SHA256 等；不复制令牌、leaseId、controller 标签、路径、TX/RX/响应正文、匹配条件或任意驱动错误消息。ID/分组名本身不得包含秘密。GET/未知端点/未认证、Host/限流拒绝以及本地逐键 TX 不记事件；这不是完整访问或安全日志。
 - 每 API 实例最多保留 4,096 项、编码后 2 MiB、最长 10 分钟，单事件最多 4,096 字节。独立审计检查点最多 256 个，创建后最长 10 分钟，容量压力可更早淘汰，重复读取不续期；不能混用 output 的 raw/text cursor。
 - 有效检查点之后的事件被淘汰时返回 `AUDIT_GAP`（HTTP 410、CLI 退出码 4），details.earliestCursor 给出最早保留起点。明确接受缺口后传该 cursor 继续；失效/外实例/误用游标为 CURSOR_INVALID。
