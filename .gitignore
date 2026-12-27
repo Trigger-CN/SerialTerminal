@@ -8,3 +8,4 @@ thumbs.db
 .me/
 release-mirror/
 .me-gateway/
+*.credential.json

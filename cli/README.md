@@ -6,7 +6,7 @@ B 必须运行包含 Remote Agent 功能的当前版本并保持 GUI 运行；�
 
 ## 本轮服务器 AI 测试入口
 
-本轮重新构建的包包含审计、logs读取、MCP串口管理与serial_capture，旧归档仍保持不变。请优先阅读随包 `docs/REMOTE_AGENT_SERVER_AI_TEST.md`：含校验解压、正向/反向SSH、target与安全凭据、通用MCP配置、可复制给AI的只读/管理测试任务及故障反馈。外部交付名带ai-test，内部仍为开发版0.1.2，请核对BUILD.json/sourceRevision及SHA256。
+当前源码包含审计、logs读取、MCP串口管理、serial_capture和终端/文件凭据接入。已交付ai-test及更早归档保持不变，**未自动获得本次凭据能力**；后续新构建请核对BUILD.json/sourceRevision及SHA256。随包 `docs/REMOTE_AGENT_SERVER_AI_TEST.md` 含SSH、target/凭据、通用MCP与只读/管理任务；详细凭据用法见 `docs/REMOTE_AGENT_USAGE.md` 第3节。
 
 只测试已有连接时不用授予管理。测试新管理功能时B也必须运行包含 `a77232d` 功能的代码或之后版本，并单独批准管理；仅更新A包不会升级B。管理/便捷采样是MCP工具，不是 `st open` 或 `st capture` shell命令。
 
@@ -28,7 +28,7 @@ Unix 可用 `sh ./st --help`（保留可执行位时可用 `./st`）；Windows �
 1. 打开真实串口，确认本地有输出。
 2. 在左侧栏 **设置** 标签页顶部打开 **Remote Agent / 远程访问**，读取授权勾选该组。
 3. B API port 保持 17321，A forwarded port 保持 17322；先不要勾控制或发送。
-4. 启用，复制 serviceId；安全传递访问令牌。不要把令牌写入 JSON 或测试报告。
+4. 启用，复制serviceId；安全传递令牌。可以在A的受限独立凭据文件持久化，但不要写入可分享targets/MCP配置或测试报告。
 
 API 只监听 B 的回环地址，GUI 必须保持运行。SSH 账号和服务需已配置，本工具不安装或配置 SSH。
 
@@ -71,6 +71,18 @@ $env:SERIALTERMINAL_LAB_TOKEN = $credential.Password
 Remove-Variable credential, secret
 ```
 
+### 推荐：终端输入后保存凭据文件
+
+在targets.json中将 `"tokenEnv":"SERIALTERMINAL_LAB_TOKEN"` 替换为 `"tokenFile":"lab.credential.json"`，二者不能同时配置。然后在AI端终端执行：
+
+```sh
+node cli/st.js --config targets.json --target lab credentials set --json
+```
+
+隐藏输入后回车即可。文件路径相对targets.json目录；set只新建、不覆盖、不联网。文件未加密，先设置当前用户专属权限后写入，CLI/MCP均检查权限并核对文件内target/serviceId。父目录应已存在且由自己控制；Windows依赖自带PowerShell设置/验证ACL，失败不降级。之后check和MCP无需父进程继承令牌变量。轮换请改用新文件名，不自动覆盖旧文件；真实文件不可入Git/上传/打包。
+
+仅本次不保存，可在普通CLI命令加 `--token-stdin`；交互隐藏输入回车，管道读至EOF，只接受单行。也可对credentials set显式加该标志从管道保存。不要把令牌作为参数或Shell命令字面量；MCP禁止此标志，协议stdin不能用于凭据输入。旧归档无此能力，先确认构建来源。
+
 ## 4. 两条命令完成首次测试
 
 先检查身份和会话：
@@ -112,13 +124,13 @@ node cli/st.js --config targets.json --target lab output follow --session SESSIO
 
 ## Agent 的 MCP 接入
 
-当前 MCP 便携包包含本地 stdio 适配器，共用 targets.json/tokenEnv，无须 npm install。若现有 `0.1.2` 包不识别下列命令，按 `BUILD.json` 和校验值确认是否为较早只读包，不能只比较版本文件名：
+当前MCP适配器共用targets.json的tokenEnv/tokenFile，无须npm install。若现有0.1.2包不识别命令，按BUILD.json/校验值确认来源；旧包没有的文件凭据能力不会自动出现：
 
 ```sh
 node cli/st.js --config targets.json --target lab mcp serve --stdio
 ```
 
-由Agent客户端启动并通过stdin/stdout通信，手动运行等待输入属正常行为。客户端配置和工具用法见 `docs/REMOTE_AGENT_USAGE.md` 第9节。每个进程固定显式target，Agent进程必须继承令牌环境变量；stdout仅协议，业务结果带来源。协议2025-06-18，已通过模拟API和子进程测试，实际Agent互通尚待验收。
+由Agent客户端启动并通过stdin/stdout通信，手动运行等待输入属正常行为。可先在AI端终端保存tokenFile再启动MCP，不必继承环境令牌；tokenEnv方式仍有效。每进程显式固定target，MCP不提示令牌、不接受--token-stdin、stdout仅协议。通用配置见 `docs/REMOTE_AGENT_USAGE.md` 第9节；协议2025-06-18，模拟API/子进程不代替实际Agent验收。
 
 ## 只读审计查询
 

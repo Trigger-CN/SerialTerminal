@@ -269,7 +269,7 @@ CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 targ
 - serviceId 随 B 服务配置保存，配置重置/克隆需明确处理身份；serverInstanceId 仍每次启动变化。持久标识不等于加密身份凭据。
 - API 每个响应 meta 带 serviceId 与 serverInstanceId；CLI/MCP 核对实际来源并附加本地 target。禁止携带认证跨地址重定向。
 - 会话、游标、租约、操作结果须按 target、serviceId、实例与适用会话理解，不能跨目标复用。进程启动读取配置；编辑 endpoint/身份/凭据后重新启动，不迁移旧状态。
-- 当前只支持 `targets.json` 的 `tokenEnv` 凭据引用，没有临时 endpoint 模式或 target 增删命令；这些属于后续便利功能。
+- targets.json每目标恰好配置tokenEnv或tokenFile之一，不内联token。tokenFile相对配置目录解析，JSON version=1并绑定target/serviceId，限制16KiB/单行令牌4096字节；CLI/MCP共用，无回退。终端credentials set只新建受限明文文件、不联网/不覆盖；普通CLI --token-stdin临时使用不落盘，MCP禁止。使用/权限/轮换见[使用说明第3节](REMOTE_AGENT_USAGE.md#3-a配置多个目标)。无临时endpoint或target增删命令。
 - 每个 MCP 进程必须显式固定一个 target，即使配置了 defaultTarget；多个 B 配置多个 MCP 项，工具不接收任意 URL，不自动发现服务。
 
 当前配置、命令与跨目标验收见 [开发计划第 3 节](REMOTE_AGENT_IMPLEMENTATION_PLAN.md#3-多目标与身份模型)。
@@ -507,7 +507,7 @@ st --config targets.json --target lab-a control release --instance srv-9 --lease
 
 行为约定：
 
-- 当前 endpoint 来自显式 target 配置，令牌来自各目标 tokenEnv。没有临时 --endpoint；不在命令行参数放令牌。
+- endpoint来自显式target；凭据来自tokenEnv或受限tokenFile，普通CLI可显式--token-stdin仅本次替代。没有临时--endpoint，不在URL/命令行参数放令牌；credentials set离线配置文件，不代表认证成功。
 - 有限命令成功时 stdout 为单个 JSON 对象；错误/诊断写 stderr，失败不保证 stdout 有结果。follow 必须 NDJSON，每页一个封装，不执行设备 ANSI 控制字符。
 - raw 以 Base64 返回，没有另设交互终端或文件导出模式；需要保存时由调用者显式重定向结果。
 - 退出码：0 请求/查询成功；2 参数/配置；3 鉴权/权限；4 服务身份、实例、游标或历史缺口；5 等待超时；6 网络/未知执行；7 其他 API/操作失败；130 用户取消。租约/BUSY 等其他 API 错误通常归 7，精确原因看 error.code。查询到失败终态仍可返回 0，提交加 --wait 则按终态报错并保留 details.operation。
@@ -525,7 +525,7 @@ max-result-bytes为HTTP完整JSON预算，默认128KiB、最小1KiB；CLI上限�
 
 A 的 Agent 客户端启动适配器，适配器连接已经建立的 API 隧道。stdout 专用于 MCP 协议消息，日志只能写 stderr。stdio 适配器不自行启动 SSH、不自行开启 B 的远程服务，也不从设备输出推导新的权限。
 
-当前实现入口是 `node cli/st.js --config targets.json --target lab-a mcp serve --stdio`；必须显式固定target。A的Agent进程需通过安全环境继承对应tokenEnv，普通JSON不保存令牌。示例：
+当前入口 `node cli/st.js --config targets.json --target lab-a mcp serve --stdio`，必须显式固定target。推荐终端先用credentials set准备独立tokenFile，亦可保留tokenEnv；适配器启动加载，不询问令牌、不支持--token-stdin，不把令牌粘入MCP配置。示例：
 
 ```json
 {
@@ -580,7 +580,7 @@ inputSchema 限定枚举、长度、必填字段和 additionalProperties；outpu
 
 - 首版仅允许回环监听；不在 UI 提供一键公网监听。HTTP 明文仅用于本机/SSH 隧道端点。VPN/局域网直连阶段需 TLS、ACL、防火墙和单独部署说明。
 - B只有一个共享令牌，持有者属同一主体；按groupId分别配置read、controlGroups、writeGroups、manageGroups，后两者须为control/read子集，默认关闭。管理批准固化本地端口路径，不是USB/固件身份绑定；同名端口换设备需调用方重新确认。无多主体ACL。
-- B 以 safeStorage 加密保存身份文件；加密不可用/basic_text 时拒绝启用。停用后可替换令牌，无法单独撤销一个客户端。A 只从各 target 的 tokenEnv 取令牌，普通配置/导出不保存令牌。
+- B以safeStorage加密保存身份文件；加密不可用/basic_text时拒绝启用。停用后可替换令牌，无法单独撤销客户端。A可tokenEnv、CLI一次性stdin或独立tokenFile；后者明确是未加密本地文件，POSIX校验当前uid/无group-other权限，Windows用系统PowerShell校验受保护当前用户ACL，失败拒绝。文件不入导出/包/Git；配置/错误/审计不回显令牌，无自动查找/回退或覆盖。
 - 校验 Host，拒绝所有带 Origin 的请求；无 Origin 的 CLI 仍须认证。默认不开放跨域浏览器访问，CORS 不能替代认证。
 - body、并发、等待器、缓存及速率有界，拒绝任意文件/Shell/JS/renderer IPC及全配置读取。manage仅操作本地预选固定端口，稳定deviceAlias/USB身份映射和远程解码配置仍后置。
 - operation 保留会话、requestId、operationId、TX 长度/摘要和写入/响应证据；独立 AuditJournal 提供有界事件与只读 API/CLI/MCP 查询，具体范围见第 11.1 节。

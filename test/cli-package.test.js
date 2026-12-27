@@ -88,9 +88,16 @@ test('portable archive contains only allowlisted clients and works extracted awa
     child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr }));
   });
   assert.equal(logs.code, 0, logs.stderr); assert.equal(JSON.parse(logs.stdout).data.events[1].records[0].message, '解码日志');
+  const credentialConfig = path.join(extracted, 'file-targets.json');
+  fs.writeFileSync(credentialConfig, JSON.stringify({ targets: { lab: { endpoint: info.endpoint, expectedServiceId: 'package-test', tokenFile: 'lab.credential.json' } } }));
+  const saved = spawnSync(process.execPath, [script, '--config', credentialConfig, '--target', 'lab', 'credentials', 'set', '--token-stdin', '--json'], {
+    cwd: extracted, env: { ...process.env, NODE_PATH: '' }, input: token + '\n', encoding: 'utf8'
+  });
+  assert.equal(saved.status, 0, saved.stderr); assert.equal(JSON.parse(saved.stdout).data.saved, true);
+  assert(!saved.stdout.includes(token)); assert(!saved.stderr.includes(token));
   const mcp = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [script, '--config', config, '--target', 'lab', 'mcp', 'serve', '--stdio'], {
-      cwd: extracted, env: { ...process.env, CLI_PACKAGE_TOKEN: token, NODE_PATH: '' }
+    const child = spawn(process.execPath, [script, '--config', credentialConfig, '--target', 'lab', 'mcp', 'serve', '--stdio'], {
+      cwd: extracted, env: { ...process.env, NODE_PATH: '' }
     });
     let stdout = '', stderr = '';
     child.stdout.on('data', bytes => {

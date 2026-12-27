@@ -54,6 +54,8 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 
 两种任选其一，都使 A 访问自身回环 17322。SSH 服务需已允许对应转发；st 不配置 SSH/防火墙、不自动建隧道，也不开放 B 公网端口。
 
+> 凭据功能版本提示：本节新增的tokenFile/credentials set/--token-stdin需要本次源码的新构建；此前已交付的ai-test归档不变，只有tokenEnv。若旧包不识别命令，不代表B端故障。
+
 ## 4. 配置 target 与凭据，先用 CLI 检查
 
 在解压目录复制模板，由人填写 B 面板的真实 serviceId：
@@ -83,6 +85,15 @@ read -r -s -p 'API token: ' SERIALTERMINAL_LAB_TOKEN; printf '\n'
 export SERIALTERMINAL_LAB_TOKEN
 node cli/st.js --config targets.json --target lab check --json
 ```
+
+推荐持久化方式：在上面target里用 `"tokenFile":"lab.credential.json"` **替换** tokenEnv（不能两者都有），然后在AI端终端执行，隐藏输入后回车：
+
+```sh
+node cli/st.js --config targets.json --target lab credentials set --json
+node cli/st.js --config targets.json --target lab check --json
+```
+
+路径相对targets.json目录，不依赖AI工作目录。set只新建，不覆盖、不联网；文件为未加密明文，先限制为当前用户权限，CLI/MCP均校验。之后MCP可直接读取文件，无需继承环境变量。仅本次可对普通CLI加--token-stdin；管道交接须显式该标志且读至EOF，MCP拒绝。详细格式、Windows ACL/POSIX权限与轮换见[使用说明第3节](REMOTE_AGENT_USAGE.md#3-a配置多个目标)，不要在回复/日志/Git中暴露真实值。
 
 预期 `ok:true`、serviceId 与 B 一致；`meta.serverInstanceId` 是当前 API 实例，不是持久 serviceId。`data.capabilities.features.manage=true` 才表示 B 已提供并批准管理；`features.logs=true` 才表示有获准发布的投影。`features.mcp=false` 只表示 B 没有远程 HTTP MCP，不妨碍 A 的本地 stdio MCP。
 
@@ -114,7 +125,7 @@ AI 客户端需要支持 **本地 stdio MCP**。通用配置结构如下，字�
 }
 ```
 
-- 从第4节已 export 凭据的环境启动 AI，让它及其 MCP 子进程继承 `SERIALTERMINAL_LAB_TOKEN`。另一个终端的 export 不会传给已运行的 AI/服务；服务方式请通过该客户端受保护的凭据机制注入，再重启相关进程。不要把真实令牌粘入普通配置。
+- 若使用tokenFile，先在AI端终端配置即可，MCP启动读取，不要求AI父进程继承令牌；适配器不交互读令牌。若使用tokenEnv，只对启动时可见的变量有效，另一个终端export不会传给已运行进程。不要把真实令牌粘入MCP/可分享配置。
 - MCP 子进程由 AI 客户端启动，**不要另手动启动一个独立 st mcp 进程期待 AI 自动附着**。手动运行后等待 stdin 是正常现象，不是卡死。
 - 协议版本 `2025-06-18`；stdout 只能是 JSON-RPC。不要在启动命令里混入 `echo`、shell 登录提示或把 stderr 合并到 stdout。
 - 每个 MCP 进程固定一个显式 `--target`。多台 B 用不同 target、隧道端口及 MCP 服务项，不在工具参数里切 URL。

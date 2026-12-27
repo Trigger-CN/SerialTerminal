@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
-const { loadConfig, targetClient } = require('../src/remote/target-config');
+const { loadConfig, targetEntry, credentialFile, targetClient } = require('../src/remote/target-config');
+const { readToken, saveCredential } = require('../src/remote/credentials');
 const { apiError } = require('../src/remote/api-contract');
 const { waitOperation } = require('../src/remote/operation-client');
 const { readLogs } = require('../src/remote/logs-client');
@@ -9,6 +10,8 @@ const { readLogs } = require('../src/remote/logs-client');
 const HELP = `SerialTerminal client (Node >= 22.12)
   node cli/st.js --config FILE targets list --json
   node cli/st.js --config FILE --target NAME targets inspect --json
+  node cli/st.js --config FILE --target NAME credentials set [--token-stdin] --json
+  node cli/st.js --config FILE --target NAME check --token-stdin --json
   node cli/st.js --config FILE --target NAME sessions list --json
   node cli/st.js --config FILE --target NAME check [--session ID] --json
   node cli/st.js --config FILE --target NAME audit read --instance ID --start earliest --max-events 100 --json
@@ -26,11 +29,14 @@ const HELP = `SerialTerminal client (Node >= 22.12)
   node cli/st.js --config FILE --target NAME operation cancel --id ID --instance ID --request-id ID --json
   node cli/st.js --config FILE --target NAME mcp serve --stdio
 Target config: {"targets":{"lab":{"endpoint":"http://127.0.0.1:17322/api/v1","expectedServiceId":"...","tokenEnv":"LAB_TOKEN"}}}
-Credentials are read from each target's tokenEnv environment variable. SSH tunnels are managed separately.
+Credentials: exactly one tokenEnv or tokenFile per target. tokenFile is relative to the config file, contains version/target/serviceId/token JSON, and must be current-user-only.
+credentials set creates a NEW plaintext tokenFile (never overwrites); hidden terminal input or --token-stdin. No network request.
+--token-stdin temporarily overrides the configured source for non-MCP API commands; does not save. Never pass token values as arguments.
+MCP never prompts or consumes credential stdin. SSH tunnels are managed separately.
 `;
 function parse(args) {
   const options = {}, words = [];
-  const flags = new Set(['json', 'help', 'wait', 'stdio']);
+  const flags = new Set(['json', 'help', 'wait', 'stdio', 'token-stdin']);
   const values = new Set(['config', 'target', 'session', 'projection', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'max-events', 'max-result-bytes', 'timeout-ms', 'format', 'lease', 'instance', 'request-id', 'controller', 'ttl-ms', 'text', 'hex', 'base64', 'newline', 'expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes', 'id']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { words.push(args[i]); continue; }
@@ -44,7 +50,7 @@ function parse(args) {
   }
   return { options, command: words.join(' ') };
 }
-async function run(args, { env = process.env, stdout = process.stdout, signal } = {}) {
+async function run(args, { env = process.env, stdout = process.stdout, stdin = process.stdin, stderr = process.stderr, signal } = {}) {
   const { options: o, command } = parse(args);
   if (o.help || !command) { stdout.write(HELP); return; }
   const common = ['config', 'target', 'json'];
@@ -53,7 +59,7 @@ async function run(args, { env = process.env, stdout = process.stdout, signal } 
     : command === 'control renew' ? ['lease', 'instance', 'request-id', 'ttl-ms'] : ['lease', 'instance', 'request-id'];
   const operationOptions = ['instance', 'request-id', 'id'];
   const submitOptions = ['session', 'instance', 'request-id', 'timeout-ms', 'wait', ...(command === 'wait-for' ? ['cursor'] : ['lease', 'text', 'hex', 'base64', 'encoding', 'newline']), ...(command === 'write' ? [] : ['expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes'])];
-  const allowed = new Set([...common, ...(command === 'mcp serve' ? ['stdio'] : command === 'check' ? ['session'] : command === 'logs read' ? ['session', 'projection', 'instance', 'start', 'cursor', 'max-events', 'max-result-bytes'] : command === 'audit read' ? ['instance', 'start', 'cursor', 'max-events'] : command.startsWith('output ') ? outputOptions : command.startsWith('control ') ? controlOptions : command.startsWith('operation ') ? operationOptions : ['write', 'wait-for', 'exchange'].includes(command) ? submitOptions : [])]);
+  const allowed = new Set([...common, ...(!['mcp serve', 'targets list'].includes(command) ? ['token-stdin'] : []), ...(command === 'mcp serve' ? ['stdio'] : command === 'check' ? ['session'] : command === 'logs read' ? ['session', 'projection', 'instance', 'start', 'cursor', 'max-events', 'max-result-bytes'] : command === 'audit read' ? ['instance', 'start', 'cursor', 'max-events'] : command.startsWith('output ') ? outputOptions : command.startsWith('control ') ? controlOptions : command.startsWith('operation ') ? operationOptions : ['write', 'wait-for', 'exchange'].includes(command) ? submitOptions : [])]);
   for (const key of Object.keys(o)) if (!allowed.has(key)) throw apiError('INVALID_ARGUMENT', `Option ${key} is not valid for this command`);
   const config = loadConfig(o.config || env.SERIALTERMINAL_CONFIG);
   if (command === 'targets list') {
@@ -62,7 +68,21 @@ async function run(args, { env = process.env, stdout = process.stdout, signal } 
   }
   const target = o.target || config.defaultTarget;
   if (command === 'mcp serve' && (!o.target || !o.stdio || o.json)) throw apiError('INVALID_ARGUMENT', 'MCP requires explicit --target and --stdio; stdout is protocol only');
-  const client = targetClient(config, target, env);
+  const entry = targetEntry(config, target);
+  if (command === 'credentials set') {
+    if (!o.target || !entry.tokenFile) throw apiError('INVALID_ARGUMENT', 'credentials set requires explicit --target configured with tokenFile');
+    // Validate the route without reading an existing credential or making a request.
+    targetClient(config, target, env, 'validation-only');
+    stderr.write('Saving an unencrypted local credential with current-user-only permissions; existing files are never overwritten.\n');
+    const token = await readToken({ input: stdin, prompt: stderr, fromStdin: !!o['token-stdin'], signal });
+    saveCredential(credentialFile(config, entry), target, entry.expectedServiceId, token);
+    stdout.write(JSON.stringify({ ok: true, data: { target, saved: true, encrypted: false } }) + '\n');
+    return;
+  }
+  const knownCommands = ['mcp serve', 'check', 'targets inspect', 'capabilities', 'sessions list', 'logs read', 'audit read', 'output read', 'output follow', 'control acquire', 'control renew', 'control release', 'write', 'wait-for', 'exchange', 'operation get', 'operation find', 'operation cancel'];
+  if (!knownCommands.includes(command)) throw apiError('INVALID_ARGUMENT', 'Unknown command; use --help');
+  const token = o['token-stdin'] ? await readToken({ input: stdin, prompt: stderr, fromStdin: true, signal }) : undefined;
+  const client = targetClient(config, target, env, token);
   if (command === 'mcp serve') {
     const { serveMcp } = require('../src/remote/mcp-server');
     const server = await serveMcp(client, { output: stdout });
@@ -179,7 +199,7 @@ async function run(args, { env = process.env, stdout = process.stdout, signal } 
 function exitCode(error) {
   if (error.details?.operation?.executionUnknown) return 6;
   if (error.code === 'TIMEOUT') return 5;
-  if (['UNAUTHENTICATED', 'FORBIDDEN'].includes(error.code)) return 3;
+  if (['UNAUTHENTICATED', 'FORBIDDEN', 'INVALID_CREDENTIAL'].includes(error.code) || error.code?.startsWith('CREDENTIAL_')) return 3;
   if (['SERVICE_ID_MISMATCH', 'INSTANCE_CHANGED', 'CURSOR_INVALID', 'HISTORY_GAP', 'AUDIT_GAP', 'PROJECTION_GAP'].includes(error.code)) return 4;
   if (error.code?.startsWith('INVALID') || error.code?.startsWith('TARGET') || error instanceof SyntaxError) return 2;
   return error.status >= 400 ? 7 : 6;
@@ -188,7 +208,7 @@ if (require.main === module) {
   const controller = new AbortController();
   process.once('SIGINT', () => controller.abort());
   run(process.argv.slice(2), { signal: controller.signal }).catch(error => {
-    if (controller.signal.aborted) {
+    if (controller.signal.aborted || error.code === 'CANCELLED') {
       process.stderr.write(JSON.stringify({ ok: false, error: { code: 'CANCELLED', message: 'Client cancelled; query retained operation/request before retrying', details: error.details || {} } }) + '\n');
       process.exitCode = 130; return;
     }

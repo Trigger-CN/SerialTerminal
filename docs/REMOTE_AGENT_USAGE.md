@@ -64,7 +64,56 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 }
 ```
 
-`tokenEnv` 是当前版本支持的凭据环境变量名，只会读取该目标对应变量；可在AI端终端输入后设置此变量，不必依赖特定AI客户端的注入机制。不要在 endpoint URL 或命令行参数放令牌，也不要把真实值写进可分享配置、日志或回复。终端输入和受限本地文件持久化是后续凭据接入方向，不再禁止A端文件保存；但当前CLI尚无内建凭据文件/终端提示选项，参见[开发计划第16节](REMOTE_AGENT_IMPLEMENTATION_PLAN.md#16-按用户澄清修正的下一轮计划通用串口接入与凭据易用性拟议)。
+每个target必须二选一配置 `tokenEnv` 或 `tokenFile`，不能同时配置，也不接受内联 `token`。`tokenEnv` 保留原有环境变量用法；`tokenFile` 是受限的本地明文凭据文件，支持绝对路径或相对 **targets.json所在目录** 的路径，不按进程工作目录解析。CLI/MCP共用加载，无环境/文件自动回退，不依赖特定AI客户端的凭据机制。
+
+### 3.1 终端输入与文件持久化
+
+在需要持久化的target里，将tokenEnv一项替换为tokenFile，例如：
+
+```json
+{
+  "targets": {
+    "lab": {
+      "endpoint": "http://127.0.0.1:17322/api/v1",
+      "expectedServiceId": "填入B的真实serviceId",
+      "tokenFile": "lab.credential.json"
+    }
+  }
+}
+```
+
+在AI端交互终端执行以下命令，隐藏输入令牌后回车。它不联网、不检查令牌是否有效，只新建配置指定的文件，不修改targets.json：
+
+```sh
+node cli/st.js --config targets.json --target lab credentials set --json
+node cli/st.js --config targets.json --target lab check --json
+```
+
+`credentials set` 要求显式--target，不能只依赖defaultTarget。保存前stderr提示**未加密明文**；stdout只返回target/saved/encrypted，不含令牌或路径。目标文件的父目录应已存在且由自己控制；先独占创建空文件，限制权限后才写入。POSIX要求当前用户所有、无group/other权限（创建0600）；Windows使用系统自带PowerShell设置/验证当前用户专属受保护ACL，失败即拒绝，不降级或请求管理员权限。读取时也检查；符号链接/多硬链接拒绝。管理员/root仍可能访问，文件权限不等于加密。
+
+文件格式如下，可由AI端按同一格式写入受限文件；占位值不能用于真实认证：
+
+```json
+{"version":1,"target":"lab","serviceId":"填入B的真实serviceId","token":"REPLACE_WITH_TOKEN"}
+```
+
+文件最多16KiB，令牌为1–4096字节的单行bearer字符（字母数字及 `._~+/=-`）。target与预期serviceId必须相符；改别名/服务身份要另建对应文件，不能自动重新信任。文件缺失、不可读、权限过宽、内容无效均明确失败，不打印内容。现有文件绝不覆盖；轮换时配置一个新文件名再执行set，核对后由自己处理旧文件。失败可能留下空/不完整新文件，不自动删除或覆盖重试。
+
+非交互输入须显式使用 `--token-stdin`，读取至EOF；只允许末尾一个LF或CRLF，不接受多行。已有环境变量可在Bash中通过内建printf传给set，不把真实值写成命令字面量：
+
+```sh
+printf '%s' "$SERIALTERMINAL_LAB_TOKEN" | node cli/st.js --config targets.json --target lab credentials set --token-stdin --json
+```
+
+### 3.2 仅本次使用，不落盘
+
+普通API命令可加 `--token-stdin`，显式替代该target配置的凭据源，仅本进程使用、不修改文件或环境。重定向时读至EOF；交互终端中该标志同样隐藏输入，回车提交：
+
+```sh
+node cli/st.js --config targets.json --target lab check --token-stdin --json
+```
+
+目标仍须有合法的tokenEnv/tokenFile二选一引用。`mcp serve` 和 `targets list` 拒绝--token-stdin；MCP的stdin/stdout只用于协议，启动前准备好文件或环境，缺凭据直接报错。不要在URL、命令行参数、Shell历史、回复、Git或包中写真实令牌；凭据文件不要放可分享配置/同步目录，建议使用被本仓库忽略的 `*.credential.json` 命名（Git忽略不提供访问控制）。
 
 每次显式 `--target`，或由人添加 `"defaultTarget": "lab-a"`。未选择且无默认值返回 TARGET_REQUIRED。不会自动选唯一目标、最近目标或其他可达服务。
 
@@ -187,13 +236,13 @@ HISTORY_GAP 返回 earliestCursor 和 decoderReset=true：调用者决定是否�
 
 ## 9. 本地 stdio MCP
 
-在A的Agent客户端中配置以下进程。MCP复用同一targets.json/tokenEnv，每个进程必须显式 `--target`，即使配置了defaultTarget也不能省略。它不创建SSH隧道，不接收工具参数中的URL，不自动选串口。
+在A的Agent客户端中配置以下进程。MCP复用同一targets.json的tokenEnv/tokenFile，每个进程必须显式 `--target`，即使配置了defaultTarget也不能省略。它不创建SSH隧道，不接收工具参数中的URL，不自动选串口。
 
 ```sh
 node cli/st.js --config targets.json --target lab mcp serve --stdio
 ```
 
-它由MCP客户端启动，通过stdin/stdout传协议消息，手动执行后等待输入是正常现象。示例配置（绝对路径替换为实际解压目录，环境凭据由客户端安全注入；不要在普通JSON保存真实令牌）：
+它由MCP客户端启动，通过stdin/stdout传协议消息，手动执行后等待输入是正常现象。示例配置（绝对路径替换为实际解压目录；凭据用第3节的独立tokenFile或环境变量，不把真实令牌粘入MCP配置）：
 
 ```json
 {
@@ -206,7 +255,7 @@ node cli/st.js --config targets.json --target lab mcp serve --stdio
 }
 ```
 
-当前版本仍需CLI/MCP进程可读取targets.json中tokenEnv指定的环境变量；另一个终端的export不会自动传入已经运行的进程。可从AI端终端准备环境后启动所需进程，这只是当前用法，不要求先提供AI客户端/启动环境资料。后续补本地凭据文件读取；MCP的stdin用于协议，不能在服务运行时插入令牌提示。多目标时复制MCP服务项并分别指定target，不在工具调用中切换目标。
+推荐先在AI端终端用credentials set准备tokenFile，MCP启动时直接读取，无需AI父进程继承令牌环境变量。继续使用tokenEnv时，只有适配器实际可见的环境变量有效；另一个终端export不会传入已运行进程。MCP拒绝--token-stdin，不插入凭据提示；文件/权限/认证问题不打印令牌。修改配置或轮换文件后重新启动适配器，不热加载凭据/迁移旧状态。多目标分别指定target，不在工具调用中切换目标。
 
 - 协议仅支持 `2025-06-18`，其他版本初始化请求返回此支持版本，由客户端决定是否兼容。未使用SDK或新增npm依赖，实际Agent客户端互通尚待验收。
 - 启动先访问capabilities并核对serviceId，失败只写stderr并退出；stdout仅MCP JSON-RPC。API实例变化后停止对应调用，需人工核对并重启适配器，不自动接受新实例或恢复写控制。
