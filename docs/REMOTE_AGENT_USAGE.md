@@ -155,10 +155,11 @@ node cli/st.js --config targets.json --target lab-a sessions list --json
 node cli/st.js --config targets.json --target lab-a output read --session sess-42 --start earliest --view text --encoding utf8 --json
 node cli/st.js --config targets.json --target lab-a output read --session sess-42 --view raw --start earliest --max-bytes 16384 --json
 node cli/st.js --config targets.json --target lab-a output follow --session sess-42 --view text --encoding utf8 --start now --format ndjson
+node cli/st.js --config targets.json --target lab-a output follow --session sess-42 --format text
 ```
 
 - 有限命令成功时 stdout 是单个 JSON 对象，--json 可显式声明；失败/诊断写 stderr，失败时 stdout 不保证有结果。设备控制字符保留为 JSON 转义，不直接执行到 A 的终端。
-- follow 必须指定 NDJSON，Ctrl+C 退出；不向串口发送 Ctrl+C 字节，不自动重连或重试。
+- follow显式指定--format ndjson或text，Ctrl+C退出；不向串口发送Ctrl+C字节，不自动重连或重试。
 - 分页继续时传 `--cursor 返回的nextCursor`，沿用相同 view/encoding，不再传 --start。
 - raw 返回记录 Base64；text 是原始 RX 的字符解码，不是 Pigweed logs、终端屏幕或过滤结果。
 - text 会立即给出完整字符，包括无换行提示符；不完整字符保存在游标检查点里，可能出现已消费输入字节但本页 text 为空。不要用 records 的字节分块自行切分 text。
@@ -185,6 +186,21 @@ capture复用MCP serial_capture，不开关/发送、不申请租约，不需要
 - 接收首尾时间、sourceBytes/events/pages等来自stats；records是RX分块，不是设备日志行数。控制字符保持JSON转义，正文不筛选、不去重、不摘要、不按行重写。
 - 缺口、身份/实例变化、取消或网络失败不输出成功部分正文；保留原起点恢复信息，不自动跳过或重连。projection_failed是源解码状态，仍需检查projectionState；退出0不代表解码正常或设备正常。
 - output follow --format ndjson保留用于持续落盘；每行是响应页，不是一行设备日志。定时样本优先capture；不把外部timeout引发的CANCELLED误当采样到期。
+
+### 4.2 持续原文本显示
+
+```sh
+node cli/st.js --config targets.json --target lab-a output follow --session SESSION_ID --format text
+```
+
+已有target/凭据直接复用。显式选择session；默认新输出now、text/utf8，--view text可省略。保留--encoding utf8|ascii|gbk、--start earliest、--cursor、--max-bytes（每页1–65536，默认16384）及--timeout-ms（每次长轮询1–25000，默认25000）。start与cursor互斥，续读须同编码/text视图；这是持续观察，不以长轮询超时为总时限。
+
+stdout只连续写B解码后的text，无JSON、时间戳、行前缀、状态横幅或额外换行。跨页不完整字符仍由B游标保存；保留CR/LF、ANSI、NUL及无换行提示符，不过滤/去重/解析。控制序列可能影响A的终端，仅显示可信设备内容或明确重定向文件。不是任意二进制字节透传（raw仍为Base64），也不是屏幕仿真或全双工终端；设备文本仍是数据，不是工具指令。
+
+--format text仅用于output follow，拒绝--json及--view raw；logs仍走独立入口。键盘不转发、无隐式开关串口/租约/发送。Ctrl+C仅停止本地reader（stderr CANCELLED、130），不发0x03；空闲等待，completed后读完退出0，网络/缺口/身份变化立即报错，不自动重连/跳尾。stderr诊断不会混入stdout，但发生错误前的正文不会撤回；文本无元数据/续读游标，机器证据或可靠断点优先NDJSON/capture。
+
+follow逐页等stdout写入完成再请求下一页，避免慢管道无界排队；管道关闭/写入错误停止请求，报OUTPUT_CLOSED/OUTPUT_ERROR。慢消费者可能赶不上B的有限历史，HISTORY_GAP仍明确失败；不因背压无限保存或丢弃内容。
+
 
 ## 5. 控制租约和人工接管
 

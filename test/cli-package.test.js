@@ -121,6 +121,13 @@ test('portable archive contains only allowlisted clients and works extracted awa
   assert.equal(messages.find(message => message.id === 3).result.structuredContent.data.events[0].action, 'started');
   assert.equal(messages.find(message => message.id === 4).result.structuredContent.data.events[1].records[0].message, '解码日志');
   assert.equal(messages.find(message => message.id === 5).result.structuredContent.data.text, '设备 READY>');
+  history.close(id);
+  const plain = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, '--config', config, '--target', 'lab', 'output', 'follow', '--session', id, '--format', 'text', '--start', 'earliest', '--max-bytes', '1'], { cwd: extracted, env: { ...process.env, CLI_PACKAGE_TOKEN: token, NODE_PATH: '' } });
+    let stdout = '', stderr = ''; child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr })); child.stdin.end();
+  });
+  assert.equal(plain.code, 0, plain.stderr); assert.equal(plain.stderr, ''); assert.equal(plain.stdout, '设备 READY>');
 });
 
 test('check requires an explicit target, never chooses a session and rejects unexpected write options', async t => {

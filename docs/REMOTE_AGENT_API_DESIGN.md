@@ -497,6 +497,7 @@ st --config targets.json --target lab-a check --json
 st --config targets.json --target lab-a sessions list --json
 st --config targets.json --target lab-a output read --session sess-42 --start earliest --view text --encoding utf8 --json
 st --config targets.json --target lab-a output follow --session sess-42 --cursor TEXT_CURSOR --view text --encoding utf8 --format ndjson
+st --config targets.json --target lab-a output follow --session sess-42 --format text
 st --config targets.json --target lab-a capture --session sess-42 --instance srv-9 --start now --duration-ms 20000 --max-bytes 65536 --json
 st --config targets.json --target lab-a logs read --session sess-42 --projection PROJECTION_ID --instance srv-9 --start earliest --max-events 100 --max-result-bytes 131072 --json
 st --config targets.json --target lab-a control acquire --session sess-42 --instance srv-9 --request-id acquire-001 --ttl-ms 30000 --json
@@ -509,7 +510,8 @@ st --config targets.json --target lab-a control release --instance srv-9 --lease
 行为约定：
 
 - 普通命令从配置target加载endpoint及tokenEnv/tokenFile，--token-stdin仅本次替代。setup、TTY无参数和独立--settoken可初始化：默认当前目录targets.json/首目标lab/回环17322；在线验证令牌，首次仅capabilities GET发现且需核对B身份（非交互显式--service-id），已钉住身份不静默更换。自动生成私密随机凭据文件、备份并原子更新所选target，不覆盖旧凭据或其他target；config变更检测失败不激活。--endpoint/--service-id仅此入口接受，不能临时绕过普通命令身份。显式credentials set仍保留离线新建tokenFile兼容；参数令牌有Shell历史/进程列表风险，优先隐藏输入，MCP不交互或初始化。
-- 有限命令成功时 stdout 为单个 JSON 对象；错误/诊断写 stderr，失败不保证 stdout 有结果。follow 必须 NDJSON，每页一个封装，不执行设备 ANSI 控制字符。
+- 有限命令成功时stdout为单个JSON对象；错误/诊断写stderr，失败不保证stdout有结果。follow显式--format ndjson或text；NDJSON每页一个封装，控制字符JSON转义。text隐含view=text/utf8，只输出data.text，无前缀/换行，保留CR/LF/ANSI/NUL及跨页字符，不做内容处理；仅follow可用，与--json/--view raw冲突。默认now，沿原cursor/编码续读，错误不撤回已输出文本。控制序列会被本地终端解释，应只显示可信来源或重定向；该模式不是任意二进制透传/屏幕仿真/全双工终端，机器证据仍用NDJSON/capture。
+- follow逐页等待stdout写入回调，最多一页在途；输出关闭/错误中断HTTP并报错，取消可中断待写入，不无界缓冲。不读键盘/不隐式开关串口或发送，Ctrl+C停止本地reader（130），空闲持续等待、completed读完退出0；慢消费者遇B历史缺口明确失败，不重连/跳尾。
 - capture是A侧共用capture-client的CLI入口，不新增B端点。显式session/instance，text/raw容量或logs投影/事件预算；单JSON聚合，正常时长/容量停止退出0并标明stopReason/hasMore/nextCursor。sourceRange为新消费raw/text字节十进制左闭右开范围，空采样/logs为null；不将解码字符/设备行/设备时间等同源字节。页内/跨页范围连续校验，预算拒绝页不前进；缺口/取消/网络失败不伪装成功部分结果。原follow/NDJSON保留，不加关键词/行解析/摘要。
 - raw 以 Base64 返回，没有另设交互终端或文件导出模式；需要保存时由调用者显式重定向结果。
 - 退出码：0 请求/查询成功；2 参数/配置；3 鉴权/权限；4 服务身份、实例、游标或历史缺口；5 等待超时；6 网络/未知执行；7 其他 API/操作失败；130 用户取消。租约/BUSY 等其他 API 错误通常归 7，精确原因看 error.code。查询到失败终态仍可返回 0，提交加 --wait 则按终态报错并保留 details.operation。

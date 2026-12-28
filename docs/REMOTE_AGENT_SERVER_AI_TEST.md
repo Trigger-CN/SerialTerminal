@@ -104,7 +104,7 @@ node cli/st.js --config targets.json --target lab check --session SESSION_ID --j
 
 ### 4.1 复用配置直接采集，不写辅助脚本
 
-capture.1新包支持以下CLI。沿用已有targets.json（可通过--config指向原文件，凭据路径仍相对原配置），不要求重新setup。先check取得当前实例与明确选择的会话，再运行：
+capture.1及本次text.1新包支持以下CLI。沿用已有targets.json（可通过--config指向原文件，凭据路径仍相对原配置），不要求重新setup。先check取得当前实例与明确选择的会话，再运行：
 
 ```sh
 ./st --config targets.json --target lab capture --session SESSION_ID --instance INSTANCE_ID --start now --duration-ms 20000 --max-bytes 65536 --json
@@ -115,6 +115,17 @@ capture.1新包支持以下CLI。沿用已有targets.json（可通过--config指
 核验字节范围连续、时间为B接收时刻、控制字符转义和错误不伪装成功。sourceRange仅本次消费的raw/text字节，左闭右开；空采样/logs为null，text游标可能携带前次未完整字符。分块数/分页数不是设备日志行。正文分析留给调用方，不能把未出现关键词等同完整证明设备无故障。output follow NDJSON仍保留用于持续落盘。
 
 已有用户报告旧0.1.2 Linux独立st的help、认证check、4096字节预览及约20秒follow（约9400字节）成功；整包缺样例导致清单不全与二进制校验成功应分别记录。这不等于本次capture.1、MCP或故障恢复的实机验收。
+
+### 4.2 持续原文本（text.1新增）
+
+```sh
+./st --config targets.json --target lab output follow --session SESSION_ID --format text
+```
+
+直接用已有配置；默认新输出、UTF-8，可加--encoding gbk/ascii或--start earliest。核验无JSON/时间戳/前缀/额外换行，保留原CR/LF、无换行提示符及跨页字符；控制序列会直接影响终端，只显示可信来源或重定向文件。不是二进制透传，不做筛选/解析或设备状态判断。
+
+只读、不转发键盘；Ctrl+C只停本地观察（130），不发串口Ctrl+C。空闲继续等，会话结束读完后退出0；故障诊断在stderr、此前正文不撤回，不自动重连。慢管道逐页等待，写入失败/关闭即停止；历史缺口明确报错。--json/--view raw冲突。纯文本不输出游标/身份元数据，需要机器证据/续读时用NDJSON或capture。该新模式仍需目标Linux/实机验收，不沿用旧包的测试结论。
+
 
 ## 5. 把 MCP 配给服务器上的 AI
 

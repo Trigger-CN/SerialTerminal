@@ -26,6 +26,7 @@ const HELP = `SerialTerminal client (Node >= 22.12)
   node cli/st.js --config FILE --target NAME logs read --session ID --projection ID --instance ID --start earliest --max-events 100 --max-result-bytes 131072 --json
   node cli/st.js --config FILE --target NAME output read --session ID --start earliest --view text --json
   node cli/st.js --config FILE --target NAME output follow --session ID --cursor CURSOR --view text --format ndjson
+  node cli/st.js --config FILE --target NAME output follow --session ID --format text [--encoding utf8]
   node cli/st.js capture --session ID --instance ID --start now --duration-ms 20000 --max-bytes 65536 --json
   node cli/st.js --config FILE --target NAME control acquire --session ID --instance ID --request-id ID --controller NAME --ttl-ms 30000 --json
   node cli/st.js --config FILE --target NAME control renew --lease ID --instance ID --request-id ID --ttl-ms 30000 --json
@@ -46,6 +47,8 @@ credentials set is the advanced offline NEW tokenFile-only path; it does not cha
 --token-stdin temporarily overrides the configured source for ordinary API commands; does not save.
 WARNING: --settoken values can appear in shell history and process listings. Prefer hidden input or --token-stdin.
 capture returns one compact JSON sample; duration/snapshot/limits are normal stops. Check stopReason, hasMore and nextCursor; no content filtering.
+follow --format text emits decoded serial text only (no added newline); --json / --view raw conflict. Control sequences reach your terminal unchanged.
+follow is read-only. Ctrl+C stops the local reader (exit 130), never sends serial input; diagnostics go to stderr.
 MCP never prompts or consumes credential stdin. SSH tunnels are managed separately.
 `;
 function parse(args) {
@@ -63,6 +66,46 @@ function parse(args) {
     }
   }
   return { options, command: words.join(' ') };
+}
+async function followOutput(client, route, query, { stdout, signal, text }) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(apiError('CANCELLED', 'Output follow cancelled'));
+  const failed = error => controller.abort(apiError('OUTPUT_ERROR', 'Client output failed; serial session was not modified', 500, { causeCode: error.code || 'WRITE_FAILED' }));
+  const closed = () => controller.abort(apiError('OUTPUT_CLOSED', 'Client output closed; serial session was not modified'));
+  const cleanup = () => { stdout.removeListener('error', failed); stdout.removeListener('close', closed); };
+  stdout.on('error', failed); stdout.on('close', closed);
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
+  if (stdout.destroyed || stdout.writableEnded) closed();
+  try {
+    while (true) {
+      controller.signal.throwIfAborted();
+      const result = await client.request(route, { query, signal: controller.signal });
+      const chunk = text ? result.data.text : JSON.stringify(result) + '\n';
+      if (text && typeof chunk !== 'string') throw apiError('INVALID_RESPONSE', 'Text output is missing');
+      controller.signal.throwIfAborted();
+      if (chunk.length) await new Promise((resolve, reject) => {
+        // One page at a time, including the final page, bounds slow-pipe buffering.
+        const abort = () => { stdout.destroy(); reject(controller.signal.reason); };
+        controller.signal.addEventListener('abort', abort, { once: true });
+        const done = error => {
+          controller.signal.removeEventListener('abort', abort);
+          if (error) { failed(error); stdout.destroy(); reject(controller.signal.reason); }
+          else resolve();
+        };
+        try { stdout.write(chunk, done); } catch (error) { done(error); }
+      });
+      if (result.data.completed) return;
+      query.cursor = result.data.nextCursor; delete query.start;
+    }
+  } catch (error) {
+    throw controller.signal.aborted ? controller.signal.reason : error;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    // A cancelled/failed pending write can still emit an asynchronous error.
+    if (stdout.destroyed && !stdout.closed) stdout.once('close', cleanup);
+    else cleanup();
+  }
 }
 async function run(args, { env = process.env, stdout = process.stdout, stdin = process.stdin, stderr = process.stderr, signal } = {}) {
   const { options: o, command: requestedCommand } = parse(args);
@@ -222,17 +265,15 @@ async function run(args, { env = process.env, stdout = process.stdout, stdin = p
   else if (command === 'output read' || command === 'output follow') {
     if (!o.session || !/^[\w-]+$/.test(o.session)) throw apiError('INVALID_ARGUMENT', '--session is required');
     if (o.view && !['raw', 'text'].includes(o.view)) throw apiError('INVALID_ARGUMENT', 'output supports raw/text; use logs read for a fixed projection');
-    const query = { view: o.view || 'raw', encoding: o.encoding, start: o.start, cursor: o.cursor, maxBytes: o['max-bytes'], timeoutMs: o['timeout-ms'] };
+    const text = o.format === 'text';
+    if (text && (command !== 'output follow' || o.json || (o.view && o.view !== 'text'))) throw apiError('INVALID_ARGUMENT', '--format text requires output follow without --json or --view raw');
+    if (text && o.start && o.cursor) throw apiError('INVALID_ARGUMENT', '--start and --cursor are mutually exclusive');
+    const query = { view: o.view || (text ? 'text' : 'raw'), encoding: o.encoding, start: o.start, cursor: o.cursor, maxBytes: o['max-bytes'], timeoutMs: o['timeout-ms'] };
     if (command === 'output follow') {
-      if (o.format !== 'ndjson') throw apiError('INVALID_ARGUMENT', 'follow requires --format ndjson');
+      if (!['ndjson', 'text'].includes(o.format)) throw apiError('INVALID_ARGUMENT', 'follow requires --format ndjson or text');
       if (query.timeoutMs === undefined) query.timeoutMs = 25000;
       if (Number(query.timeoutMs) === 0) throw apiError('INVALID_ARGUMENT', 'follow timeout must be positive');
-      while (!signal?.aborted) {
-        result = await client.request(`sessions/${o.session}/output`, { query, signal });
-        stdout.write(JSON.stringify(result) + '\n');
-        if (result.data.completed) return;
-        query.cursor = result.data.nextCursor; delete query.start;
-      }
+      await followOutput(client, `sessions/${o.session}/output`, query, { stdout, signal, text });
       return;
     }
     result = await client.request(`sessions/${o.session}/output`, { query, signal });

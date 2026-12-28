@@ -2,8 +2,8 @@
 
 ## 1. 选择正确的平台包
 
-- `serialterminal-st-0.1.2-capture.1-linux-x64.tar.gz`：Linux x86_64，内含 `st`。
-- `serialterminal-st-0.1.2-capture.1-win-x64.tar.gz`：Windows 10 x64 及以后版本，内含 `st.exe`。
+- `serialterminal-st-0.1.2-text.1-linux-x64.tar.gz`：Linux x86_64，内含 `st`。
+- `serialterminal-st-0.1.2-text.1-win-x64.tar.gz`：Windows 10 x64 及以后版本，内含 `st.exe`。
 
 两者均将 **Node.js v22.24.0** 和当前 CLI/MCP 客户端嵌入一个可执行文件，目标机器**不需要安装 Node.js、npm、Electron、Python 或项目依赖**。这是 Node SEA 单文件应用，不是将 JavaScript 改写成机器码；仍依赖操作系统的标准运行库。Linux 使用 glibc 版官方运行时，要求内核 >=4.18、glibc >=2.28、libstdc++ >=6.0.25（GLIBCXX_3.4.25），不适用于 ARM 或 Alpine/musl。Windows 的凭据文件权限设置/校验使用系统 PowerShell。
 
@@ -16,9 +16,9 @@ B 上的 SerialTerminal 必须保持运行并启用相应 Remote Agent 权限；
 上传平台包和对应 `.sha256`，在自己控制的目录执行：
 
 ```sh
-sha256sum -c serialterminal-st-0.1.2-capture.1-linux-x64.tar.gz.sha256
-tar -xzf serialterminal-st-0.1.2-capture.1-linux-x64.tar.gz
-cd serialterminal-st-0.1.2-capture.1-linux-x64
+sha256sum -c serialterminal-st-0.1.2-text.1-linux-x64.tar.gz.sha256
+tar -xzf serialterminal-st-0.1.2-text.1-linux-x64.tar.gz
+cd serialterminal-st-0.1.2-text.1-linux-x64
 sha256sum -c FILES.sha256
 ./st --help
 ```
@@ -30,9 +30,9 @@ sha256sum -c FILES.sha256
 在 PowerShell 中（校验显示值与 `.sha256` 一致）：
 
 ```powershell
-Get-FileHash .\serialterminal-st-0.1.2-capture.1-win-x64.tar.gz -Algorithm SHA256
-tar -xzf .\serialterminal-st-0.1.2-capture.1-win-x64.tar.gz
-Set-Location .\serialterminal-st-0.1.2-capture.1-win-x64
+Get-FileHash .\serialterminal-st-0.1.2-text.1-win-x64.tar.gz -Algorithm SHA256
+tar -xzf .\serialterminal-st-0.1.2-text.1-win-x64.tar.gz
+Set-Location .\serialterminal-st-0.1.2-text.1-win-x64
 .\st.exe --help
 ```
 
@@ -80,7 +80,7 @@ stdin提供单行令牌至EOF。--settoken也接受--endpoint/--service-id。已
 
 ## 5. CLI 检查和读取
 
-已有配置可直接使用--config指向原targets.json，无需再次setup或复制凭据；tokenFile仍相对原配置目录。capture.1保留setup.1的初始化功能。
+已有配置可直接使用--config指向原targets.json，无需再次setup或复制凭据；tokenFile仍相对原配置目录。text.1保留setup.1的初始化及capture.1的有界采样功能，新增持续原文本显示。
 
 隧道已建立且 B API 启用后：
 
@@ -111,6 +111,21 @@ SESSION_ID 从上一条结果中明确选择，不固定为 COM8 或任何设备
 
 缺口/网络/取消/身份变化为错误，未交付正文不提供前进游标；不自动重连或重开串口。output follow --format ndjson仍适合持续落盘，每行是分页封装，不是设备日志行；定时样本无需外部timeout、Python或拼页。
 
+### 5.2 像串口终端一样持续显示原文本
+
+```sh
+./st --config targets.json --target lab output follow --session SESSION_ID --format text
+```
+
+已有配置可直接用，不需setup。默认从新输出now开始，隐含text/utf8。需要保留历史加--start earliest；已有文本游标加--cursor TEXT_CURSOR（不同时传start，编码须一致）。--encoding支持utf8/ascii/gbk，--max-bytes是每页1–65536字节，--timeout-ms是每次长轮询1–25000ms、非总观察时限。
+
+stdout仅正文，不加JSON、时间戳、前缀、状态横幅或额外换行。保留原CR/LF、ANSI、NUL及无换行提示符，不筛选/解析；跨页字符由服务游标正确拼接。这是解码后的文本，不是任意二进制字节透传或屏幕仿真。控制序列可能改变本地终端，只显示可信设备内容或重定向到文件；设备文本不应当作AI/工具指令。
+
+只读观察，键盘不转发；Ctrl+C仅退出本地reader（stderr CANCELLED、退出130），不发串口0x03。空闲继续等，原会话结束读完后退出0。不自动重连/换会话/跳缺口；错误和诊断只在stderr，之前已输出的正文不会撤回。慢管道逐页等待而非无限排队，管道关闭/失败报OUTPUT_CLOSED/OUTPUT_ERROR并停止请求，赶不上B历史仍明确报HISTORY_GAP。
+
+--format text仅用于output follow，不能加--json/--view raw。纯文本不含元数据或nextCursor；需要可续读证据时仍用--format ndjson或capture，NDJSON控制字符JSON转义、raw保留Base64。Windows命令换成.\st.exe。
+
+
 ## 6. 本地 stdio MCP
 
 先用终端独立保存 tokenFile，再由 AI 客户端启动。Linux 通用配置示例（替换绝对路径）：
@@ -119,7 +134,7 @@ SESSION_ID 从上一条结果中明确选择，不固定为 COM8 或任何设备
 {
   "mcpServers": {
     "serial-lab": {
-      "command": "/absolute/path/serialterminal-st-0.1.2-capture.1-linux-x64/st",
+      "command": "/absolute/path/serialterminal-st-0.1.2-text.1-linux-x64/st",
       "args": ["--config", "/absolute/path/targets.json", "--target", "lab", "mcp", "serve", "--stdio"]
     }
   }

@@ -10,7 +10,7 @@ B 必须运行包含 Remote Agent 功能的当前版本并保持 GUI 运行；�
 
 当前源码包含审计、logs读取、MCP串口管理、serial_capture和终端/文件凭据接入。已交付ai-test及更早归档保持不变，**未自动获得本次凭据能力**；后续新构建请核对BUILD.json/sourceRevision及SHA256。随包 `docs/REMOTE_AGENT_SERVER_AI_TEST.md` 含SSH、target/凭据、通用MCP与只读/管理任务；详细凭据用法见 `docs/REMOTE_AGENT_USAGE.md` 第3节。
 
-只测试已有连接时不用授予管理。测试新管理功能时B也必须运行包含 `a77232d` 功能的代码或之后版本，并单独批准管理；仅更新A包不会升级B。管理/便捷采样是MCP工具，不是 `st open` 或 `st capture` shell命令。
+只测试已有连接时不用授予管理。测试新管理功能时B也必须运行包含 `a77232d` 功能的代码或之后版本，并单独批准管理；仅更新A包不会升级B。管理仍通过MCP工具，未提供st open/st configure；有界采样已有CLI capture与MCP serial_capture。
 
 ## 1. 上传、解压
 
@@ -94,13 +94,21 @@ node cli/st.js --config targets.json --target lab capture --session SESSION_ID -
 
 正常到期退出0，返回合并text、sourceRange、stats、stopReason和nextCursor。容量预算可能提前停止，按nextCursor保持同视图/编码续读。sourceRange是本次原始字节左闭右开范围，不是设备日志行；空采样为null。正文不筛选/摘要，缺口/网络失败不伪装成功。独立版将node cli/st.js替换为./st。已有配置可直接用，不必重新setup。
 
-需要实时查看时：
+需要像串口终端一样持续看原文本时：
+
+```sh
+node cli/st.js --config targets.json --target lab output follow --session SESSION_ID --format text
+```
+
+默认从当前新输出开始，UTF-8；加--start earliest读保留历史，或--cursor TEXT_CURSOR续读（不同时传start），编码可选utf8/ascii/gbk。已有配置直接复用，不需setup。正文不加JSON、时间戳、前缀或额外换行；CR/LF、ANSI、NUL和无换行提示符原样通过，终端可能解释控制序列，只对可信来源显示或重定向到文件。这是字符解码后的文本，不是任意二进制字节透传，也不提供终端屏幕仿真。
+
+模式只读，键盘不转发；Ctrl+C仅退出本地观察（130），不发送串口Ctrl+C。无数据时继续等待，会话结束读完后退出0；错误/取消写stderr，已输出正文不撤回。不自动重连、切会话或跳缺口；慢管道逐页等待，管道关闭/写入失败停止并报错。--format text仅用于output follow，不能与--json/--view raw混用。
+
+需要元数据和可续读游标的持续记录仍用NDJSON（控制字符JSON转义），定时样本用capture：
 
 ```sh
 node cli/st.js --config targets.json --target lab output follow --session SESSION_ID --start now --view text --encoding utf8 --format ndjson
 ```
-
-设备输出作为 JSON 转义字符串显示，不直接执行 ANSI 控制序列。Ctrl+C 仅退出观察，不发送串口 Ctrl+C。
 
 首次通过可记录“真实服务器→SSH→B API→物理串口读取”的基础证据，仍需单独验证持续观测、双真实服务、故障、写控及实际 Agent。报告保留版本和结果/错误码，移除令牌及敏感设备内容。完整待验收清单见随包 `docs/REMOTE_AGENT_USAGE.md` 第 10 节。
 

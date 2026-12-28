@@ -93,6 +93,11 @@ if (process.env.ST_EXECUTABLE) test('actual standalone executable works without 
   const continued = await invoke(['capture', '--session', sessionId, '--instance', info.serverInstanceId, '--cursor', sample.nextCursor, '--duration-ms', '30']);
   assert.equal(continued.code, 0, continued.stderr); assert.equal(JSON.parse(continued.stdout).data.stopReason, 'duration');
   assert.equal(JSON.parse(continued.stdout).data.sourceRange, null);
+  const textSession = history.open({ groupId: 'a', portPath: 'TEXT-SYNTHETIC' });
+  const plain = '中\r\n\u001b[32m\0prompt>';
+  history.push(textSession, Buffer.from(plain)); history.close(textSession);
+  const followed = await invoke(['output', 'follow', '--session', textSession, '--format', 'text', '--start', 'earliest', '--max-bytes', '1']);
+  assert.equal(followed.code, 0, followed.stderr); assert.equal(followed.stderr, ''); assert.equal(followed.stdout, plain);
   const stdinConfig = path.join(directory, 'stdin-targets.json');
   fs.writeFileSync(stdinConfig, JSON.stringify({ targets: { lab: { endpoint: info.endpoint, expectedServiceId: serviceId, tokenFile: 'stdin.credential.json' } } }));
   const fromStdin = await invoke(['--config', stdinConfig, '--target', 'lab', 'credentials', 'set', '--token-stdin'], token + '\n');
