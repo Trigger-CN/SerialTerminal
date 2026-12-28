@@ -61,6 +61,7 @@ test('Remote settings reuse chart dialog/form rules and keep native modal hidden
   for (const name of ['app-dialog-header', 'app-dialog-body', 'app-dialog-actions', 'app-settings-section', 'app-settings-grid']) assert(f.html().includes(name));
   const css = fs.readFileSync(path.join(__dirname, '../style.css'), 'utf8').replace(/\r\n/g, '\n');
   for (const part of ['dialog', 'body', 'section', 'section-heading', 'grid']) assert(css.includes(`.app-settings-${part},\n.chart-settings-${part}`));
+  assert.match(css, /\.remote-open\s*\{\s*width:\s*100%;\s*\}/);
   assert.match(css, /\.remote-dialog:not\(\[open\]\)\s*\{ display: none; \}/);
   assert.match(css, /@media \(max-width: 680px\)[\s\S]*\.app-settings-grid, \.remote-permissions \{ grid-template-columns: 1fr;/);
   await f.open(); assert.equal(f.get('dialog').open, true);
