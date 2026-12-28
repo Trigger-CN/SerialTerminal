@@ -20,6 +20,7 @@ async function until(check) {
   assert.fail('follow did not reach expected state');
 }
 async function fixture(t, limits) {
+  fs.mkdirSync(path.join(__dirname, '../.me/tmp/agent-25e632dbca08'), { recursive: true });
   const directory = fs.mkdtempSync(path.join(__dirname, '../.me/tmp/agent-25e632dbca08/cli-follow-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const history = new SerialHistory({ limits }), sessionId = history.open({ groupId: 'a', portPath: 'SYNTHETIC' });

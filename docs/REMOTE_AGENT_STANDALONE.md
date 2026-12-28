@@ -171,12 +171,23 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 - `https://nodejs.org/download/release/v22.24.0/node-v22.24.0-linux-x64.tar.gz`。
 - 校验值来自 `https://nodejs.org/download/release/v22.24.0/SHASUMS256.txt`（HTTPS 校验清单，不宣称已验证发布者 GPG 签名）。
 
+可用 `node scripts/download-st-runtimes.js NEW_WORKSPACE_RUNTIME_DIRECTORY` 自动下载上述固定版本并核对SHA256，已有目录拒绝覆盖。它只为构建准备运行时，不改变目标机使用要求。
+
 在 Windows/Linux x64 上使用**相同版本**的 Node 启动构建脚本（这是维护者构建依赖，不是运行者依赖）：
 
 ```sh
-node scripts/package-st.js --runtime-dir WORKSPACE_RUNTIME_DIRECTORY --out NEW_WORKSPACE_OUTPUT_DIRECTORY
+node scripts/package-st.js --runtime-dir WORKSPACE_RUNTIME_DIRECTORY --out NEW_WORKSPACE_OUTPUT_DIRECTORY --version 0.1.2
 ```
 
+--version可省略，默认package.json版本，不再固定追加text.1等历史后缀；显式版本须合法SemVer、最多48字符且无构建元数据。新包内README的下载文件名会渲染为本次版本，历史归档不变。
+
 构建脚本不联网，严格 allowlist 客户端模块并拒绝动态/外部 require，拒绝输出已存在的目录及工作区外写入。SEA 禁用 snapshot/codeCache；产物保存在全新目录，Linux 归档明确写入 0755。历史源码 CLI 包不会被覆盖，也仍需要外部 Node。
+
+
+## 9. GitHub专用流水线
+
+st的CLI/MCP为同一客户端，仅在GitHub Actions/Release分发，不上传Gitee、COS，也不改变桌面更新渠道。新增ST CLI MCP工作流：相关main/PR变动及手动运行只生成st-packages构建产物；独立st-v<semver>标签push经Linux/Windows归档提取exe测试通过后，发布同标签GitHub Release。st-v不匹配原桌面v*发布触发，不调用其镜像流程。
+
+下载在 `https://github.com/Trigger-CN/SerialTerminal/releases` 选择st-v标签；包名采用标签版本，附对应SHA256和根目录统一使用指南。包内仅精简七文件。预发布标记随版本，make_latest=false，不覆盖同名附件。手动运行不发布；流水线的GitHub运行证据与真实设备/实际AI验收分开。详细维护步骤见项目根目录 `ST_CLI_MCP_USAGE.md` 第7节（源码参考路径，不随七文件包复制）。
 
 完整 API/CLI 参考在项目 `docs/REMOTE_AGENT_USAGE.md`，AI 验收流程在 `docs/REMOTE_AGENT_SERVER_AI_TEST.md`；这些是源码参考路径，不随此精简可执行包复制。构建机制参考官方 `https://nodejs.org/download/release/v22.24.0/docs/api/single-executable-applications.html`。

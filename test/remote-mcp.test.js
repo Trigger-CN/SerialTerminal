@@ -151,6 +151,7 @@ test('MCP refuses post-restart responses and never repeats mutations on network 
 
 test('CLI stdio subprocess stays protocol-only and requires explicit target', async t => {
   const f = await fixture(t);
+  fs.mkdirSync(path.join(__dirname, '../.me/tmp/agent-25e632dbca08'), { recursive: true });
   const directory = fs.mkdtempSync(path.join(__dirname, '../.me/tmp/agent-25e632dbca08/mcp-cli-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const config = path.join(directory, 'targets.json');

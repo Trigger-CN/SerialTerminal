@@ -7,6 +7,7 @@ const { spawnSync } = require('node:child_process');
 const { gzipSync } = require('node:zlib');
 const { SOURCES } = require('./package-cli');
 const { createHash } = require('node:crypto');
+const { parseReleaseTag } = require('./validate-release-tag');
 
 const ROOT = path.resolve(__dirname, '..');
 const NODE_VERSION = 'v22.24.0';
@@ -25,6 +26,20 @@ function workspacePath(value) {
   const real = fs.realpathSync(ancestor), root = fs.realpathSync(ROOT);
   if (real !== root && !real.startsWith(root + path.sep)) throw new Error('Build paths must not escape through links');
   return target;
+}
+
+function packageVersion(value = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'))).version) {
+  const version = parseReleaseTag('v' + value).version;
+  if (version.length > 48) throw new Error('st version is too long for portable archive names');
+  return version;
+}
+function versionFromTag(tag) {
+  if (typeof tag !== 'string' || !tag.startsWith('st-v')) throw new Error('st releases require an st-v<version> tag');
+  return packageVersion(tag.slice(4));
+}
+function packageReadme(version) {
+  return fs.readFileSync(path.join(ROOT, 'docs/REMOTE_AGENT_STANDALONE.md'), 'utf8')
+    .replaceAll('serialterminal-st-0.1.2-text.1-', `serialterminal-st-${packageVersion(version)}-`);
 }
 
 function bundle() {
@@ -68,8 +83,9 @@ function tarGzip(name, files) {
   return gzipSync(Buffer.concat([...parts, Buffer.alloc(1024)]));
 }
 
-async function build({ runtimeDirectory, output }) {
+async function build({ runtimeDirectory, output, version: requestedVersion }) {
   if (process.version !== NODE_VERSION || process.arch !== 'x64' || !['win32', 'linux'].includes(process.platform)) throw new Error('Build with official Node ' + NODE_VERSION + ' on Windows/Linux x64');
+  const version = packageVersion(requestedVersion);
   const destination = workspacePath(output), runtimes = workspacePath(runtimeDirectory);
   if (fs.existsSync(destination)) throw new Error('Output already exists; choose a new directory');
   if (require('postject/package.json').version !== '1.0.0-alpha.6') throw new Error('Expected pinned postject 1.0.0-alpha.6');
@@ -89,7 +105,6 @@ async function build({ runtimeDirectory, output }) {
   if (prepared.error || prepared.status !== 0) throw new Error('SEA generation failed: ' + (prepared.error?.message || prepared.stderr));
   const revision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' });
   if (revision.status !== 0) throw new Error('Cannot identify source revision');
-  const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'))).version + '-text.1';
   const sourceFiles = Object.fromEntries(CLIENTS.map(file => [file, sha256(fs.readFileSync(path.join(ROOT, file)))]));
   const { inject } = require('postject'), results = [];
   for (const platform of ['linux-x64', 'win-x64']) {
@@ -102,7 +117,7 @@ async function build({ runtimeDirectory, output }) {
     fs.chmodSync(binary, 0o755);
     const files = [[executable, fs.readFileSync(binary), 0o755]];
     const add = (file, data) => { fs.writeFileSync(path.join(directory, file), data, { flag: 'wx' }); files.push([file, Buffer.from(data), 0o644]); };
-    add('README.md', fs.readFileSync(path.join(ROOT, 'docs/REMOTE_AGENT_STANDALONE.md')));
+    add('README.md', packageReadme(version));
     add('targets.example.json', fs.readFileSync(path.join(ROOT, 'cli/targets.example.json')));
     add('LICENSE', fs.readFileSync(path.join(ROOT, 'LICENSE')));
     add('NODE-LICENSE', fs.readFileSync(path.join(staging, archive, 'LICENSE')));
@@ -112,7 +127,7 @@ async function build({ runtimeDirectory, output }) {
       runtimeSource: 'https://nodejs.org/download/release/' + NODE_VERSION + '/', runtimeDownloads: RUNTIMES,
       postjectVersion: '1.0.0-alpha.6', useSnapshot: false, useCodeCache: false, codeSigned: false,
       minimumSystem: platform === 'linux-x64' ? 'Linux x86_64, kernel >=4.18, glibc >=2.28, libstdc++ >=6.0.25 (GLIBCXX_3.4.25)' : 'Windows 10 x64 or later',
-      runtimeVerification: 'See validation report delivered separately; build alone does not establish runtime acceptance'
+      runtimeVerification: 'See the corresponding CI run or separate validation report; build alone does not establish runtime acceptance'
     }, null, 2) + '\n');
     add('FILES.sha256', files.map(([file, data]) => `${sha256(data)}  ${file}`).join('\n') + '\n');
     const packed = path.join(destination, name + '.tar.gz');
@@ -125,8 +140,8 @@ async function build({ runtimeDirectory, output }) {
 
 if (require.main === module) {
   const args = process.argv.slice(2);
-  if (args.length !== 4 || args[0] !== '--runtime-dir' || args[2] !== '--out') {
-    console.error('Usage: node scripts/package-st.js --runtime-dir WORKSPACE_DIRECTORY --out NEW_WORKSPACE_DIRECTORY'); process.exitCode = 2;
-  } else build({ runtimeDirectory: args[1], output: args[3] }).then(result => console.log(JSON.stringify(result, null, 2))).catch(error => { console.error(error.message); process.exitCode = 1; });
+  if (![4, 6].includes(args.length) || args[0] !== '--runtime-dir' || args[2] !== '--out' || (args.length === 6 && args[4] !== '--version')) {
+    console.error('Usage: node scripts/package-st.js --runtime-dir WORKSPACE_DIRECTORY --out NEW_WORKSPACE_DIRECTORY [--version SEMVER]'); process.exitCode = 2;
+  } else build({ runtimeDirectory: args[1], output: args[3], version: args[5] }).then(result => console.log(JSON.stringify(result, null, 2))).catch(error => { console.error(error.message); process.exitCode = 1; });
 }
-module.exports = { bundle, tarGzip, workspacePath, CLIENTS, NODE_VERSION, RUNTIMES, build };
+module.exports = { bundle, tarGzip, workspacePath, CLIENTS, NODE_VERSION, RUNTIMES, packageVersion, versionFromTag, packageReadme, build };

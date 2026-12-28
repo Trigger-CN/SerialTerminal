@@ -441,7 +441,25 @@ CLI常见退出码：0请求成功，2参数/配置，3鉴权，4身份/游标/�
 
 不自动重试未知变更、不自动重连、回滚或恢复发送。Ctrl+C不向设备发送0x03；MCP正常退出会尽力释放该适配器已取得的租约，但网络中断/强杀或未知回执仍可能依赖TTL，不能把退出视为动作已撤销。
 
-## 7. 进一步参考
+## 7. GitHub 构建与下载发布
+
+st的CLI与stdio MCP共用同一独立可执行文件，当前**仅通过GitHub分发**，不上传Gitee或COS，不接入桌面版自动更新。
+
+- GitHub Actions工作流为 **ST CLI MCP**（`.github/workflows/st-release.yml`）。main提交/PR的相关文件变化自动构建；也可在Actions选择Run workflow手动构建。普通构建和手动运行只产生名为st-packages的Actions产物（保留14天），不发布Release；通常需登录GitHub下载。
+- 正式或预发布使用独立的 `st-v<版本>` 标签，例如 `st-v0.1.2` 或 `st-v0.1.3-rc.1`。不要为发布st使用桌面版的 `v<版本>` 标签；st-v不触发原桌面/Gitee/COS标签流水线。标签中的版本直接用于包名和BUILD.json，不强制修改桌面package.json版本。版本需合法SemVer、最长48字符，不含构建元数据。
+- 维护者核对提交并有发布权限后，可执行以下命令；这是发布操作示例，不是普通用户的安装步骤，推送前应确认该标签尚不存在：
+
+```sh
+git tag st-v0.1.2 APPROVED_COMMIT
+git push origin st-v0.1.2
+```
+
+- 流程固定Node22.24.0与postject版本，下载官方运行时并核对固定SHA256，打包Linux/Windows x64；校验归档allowlist、来源、SHA及0755，再在Linux和Windows上运行归档提取的真实exe/CLI/stdio MCP合成测试。两平台均通过才发布到独立GitHub Release。
+- 下载入口：[GitHub Releases](https://github.com/Trigger-CN/SerialTerminal/releases)，选择标题为st CLI MCP、标签以st-v开头的Release。附件为两个 `serialterminal-st-版本-平台.tar.gz`、对应SHA256和本使用指南；归档内含版本匹配的README、模板、许可证和BUILD/FILES清单。带预发布标识的版本标为prerelease，st发布不改变桌面版Latest Release。
+- 流水线不覆盖已有同名Release附件；失败优先重跑原流程。若GitHub上已部分上传，先人工核对，不能通过删文件或强制改标签绕过完整性保护。手动Run workflow即使选标签也只验证，不发布。
+- 这里只配置流程，不代表GitHub已经成功运行或已有st下载版本；CI运行记录才是对应Linux/Windows执行证据，仍不能代替真实设备或实际AI客户端验收。已交付的text.1等历史包不改名、不覆盖。
+
+## 8. 进一步参考
 
 - [完整CLI/API、游标、租约与恢复契约](docs/REMOTE_AGENT_USAGE.md)
 - [独立可执行版、平台限制与构建说明](docs/REMOTE_AGENT_STANDALONE.md)
