@@ -25,12 +25,14 @@ test('capture collapses many source chunks/pages into compact text and preserves
   const result = await capture(f.client, f.capabilities, { ...f.context, start: 'earliest', durationMs: 0, maxBytes: 65536 });
   assert.equal(result.data.text, '中\n'.repeat(600)); assert.equal(result.data.stats.pages, 3);
   assert.equal(result.data.stats.sourceBytes, 2400); assert.equal(result.data.hasMore, false);
+  assert.deepEqual(result.data.sourceRange, { startByteOffset: '0', endByteOffset: '2400' });
   assert.equal(result.data.stopReason, 'snapshot'); assert(!Object.hasOwn(result.data, 'records'));
   assert(Number.isSafeInteger(result.data.stats.firstReceivedAt));
   assert(result.data.stats.lastReceivedAt >= result.data.stats.firstReceivedAt);
   f.history.push(f.sessionId, Buffer.from('next>'));
   const next = await capture(f.client, f.capabilities, { ...f.context, cursor: result.data.nextCursor, durationMs: 0 });
   assert.equal(next.data.text, 'next>');
+  assert.deepEqual(next.data.sourceRange, { startByteOffset: '2400', endByteOffset: '2405' });
 });
 
 test('bounded capture waits for new data without newline and returns limits and repeatable raw cursor', async t => {
@@ -52,9 +54,11 @@ test('capture handles split UTF8 and completed session without inventing empty o
   f.history.push(f.sessionId, bytes.subarray(0, 1));
   const first = await capture(f.client, f.capabilities, { ...f.context, start: 'earliest', durationMs: 0 });
   assert.equal(first.data.text, ''); assert.equal(first.data.stats.sourceBytes, 1);
+  assert.deepEqual(first.data.sourceRange, { startByteOffset: '0', endByteOffset: '1' });
   f.history.push(f.sessionId, bytes.subarray(1)); f.history.close(f.sessionId);
   const result = await capture(f.client, f.capabilities, { ...f.context, cursor: first.data.nextCursor, durationMs: 0 });
   assert.equal(result.data.text, '设备>'); assert.equal(result.data.stopReason, 'completed'); assert.equal(result.data.completed, true);
+  assert.deepEqual(result.data.sourceRange, { startByteOffset: '1', endByteOffset: String(bytes.length) });
 });
 
 test('capture rejects unsupported options, identities, projections and mixed cursor/start', async t => {
@@ -86,9 +90,17 @@ test('capture output budget does not advance beyond returned text and final MCP 
   assert(Buffer.byteLength(JSON.stringify(result)) + 1024 <= 1024 * 1024);
   const accepted = result.structuredContent.data.stats.sourceBytes;
   assert.equal(result.structuredContent.data.text.length, accepted);
-  const rest = await capture(f.client, f.capabilities, { ...f.context, cursor: result.structuredContent.data.nextCursor, durationMs: 0, maxBytes: 65536 });
-  assert(rest.data.stats.sourceBytes > 0);
-  assert.equal(rest.data.text.length, rest.data.stats.sourceBytes);
+  assert.deepEqual(result.structuredContent.data.sourceRange, { startByteOffset: '0', endByteOffset: String(accepted) });
+  let previous = accepted, cursor = result.structuredContent.data.nextCursor;
+  while (previous < 65536) {
+    const rest = await capture(f.client, f.capabilities, { ...f.context, cursor, durationMs: 0, maxBytes: 65536 });
+    assert(rest.data.stats.sourceBytes > 0);
+    assert.equal(rest.data.text.length, rest.data.stats.sourceBytes);
+    assert.equal(rest.data.sourceRange.startByteOffset, String(previous));
+    previous += rest.data.stats.sourceBytes; cursor = rest.data.nextCursor;
+    assert.equal(rest.data.sourceRange.endByteOffset, String(previous));
+  }
+  assert.equal(previous, 65536);
 });
 
 test('capture invalid external response is not presented as a valid observation', async () => {
@@ -114,6 +126,7 @@ test('decoded capture requires explicit approved projection and preserves whole 
   await assert.rejects(capture(client, capabilities, { ...context, projectionId: undefined }), { code: 'INVALID_ARGUMENT' });
   const first = await capture(client, capabilities, { ...context, maxEvents: 120 });
   assert.equal(first.data.events.length, 120); assert.equal(first.data.stats.pages, 2); assert.equal(first.data.stopReason, 'limit');
+  assert.equal(first.data.sourceRange, null);
   assert.equal(first.data.hasMore, true); assert.equal(first.data.events[119].records[0].message, '日志118');
   const next = await capture(client, capabilities, { ...context, start: undefined, cursor: first.data.nextCursor });
   assert.equal(next.data.events.length, 11); assert.equal(next.data.events[0].records[0].message, '日志119');
@@ -126,7 +139,7 @@ test('failed multi-page capture never offers an advanced cursor for data that wa
   const client = { instanceId: 'i', request: async () => {
     if (++calls === 2) throw Object.assign(new Error('link ended'), { code: 'NETWORK_ERROR' });
     return { ok: true, meta: { serverInstanceId: 'i' }, data: { sessionId: 's', view: 'text', nextCursor: 'advanced', text: 'not returned',
-      records: [{ byteLength: 12, receivedAt: 123 }], completed: false, truncated: true } };
+      records: [{ byteOffset: '0', byteLength: 12, receivedAt: 123 }], completed: false, truncated: true } };
   } };
   await assert.rejects(capture(client, { views: ['text'] }, { sessionId: 's', serverInstanceId: 'i', cursor: 'original', durationMs: 0 }), error => {
     assert.equal(error.code, 'NETWORK_ERROR'); assert.equal(error.details.resumeFromCursor, 'original');
@@ -137,9 +150,30 @@ test('failed multi-page capture never offers an advanced cursor for data that wa
 test('capture refuses an oversized first page even when the caller supplied a cursor', async () => {
   const client = { instanceId: 'i', request: async () => ({ ok: true, meta: { padding: 'x'.repeat(100000) },
     data: { sessionId: 's', view: 'text', nextCursor: 'advanced', text: '\0'.repeat(16384),
-      records: [{ byteLength: 16384 }], completed: false, truncated: false } }) };
+      records: [{ byteOffset: '0', byteLength: 16384 }], completed: false, truncated: false } }) };
   await assert.rejects(capture(client, { views: ['text'] }, { sessionId: 's', serverInstanceId: 'i', cursor: 'original', durationMs: 0 }), error => {
     assert.equal(error.code, 'RESULT_TOO_LARGE'); assert.equal(error.details.resumeFromCursor, 'original');
     assert.equal(error.details.partialDataReturned, false); assert.equal(error.details.observedBytes, 0); return true;
   });
+});
+
+test('capture preserves decimal ranges beyond safe integers and rejects discontinuous source pages', async () => {
+  const start = 9007199254740993n;
+  const makePage = (offset, truncated = true) => ({ ok: true, meta: { serverInstanceId: 'i' }, data: {
+    sessionId: 's', view: 'text', nextCursor: 'next', text: 'x', records: [{ byteOffset: offset, byteLength: 1 }], completed: false, truncated
+  } });
+  let calls = 0;
+  const client = { instanceId: 'i', request: async () => makePage(String(start + BigInt(calls++)), calls < 2) };
+  const result = await capture(client, { views: ['text'] }, { sessionId: 's', serverInstanceId: 'i', durationMs: 0 });
+  assert.deepEqual(result.data.sourceRange, { startByteOffset: String(start), endByteOffset: String(start + 2n) });
+  for (const offset of [undefined, '-1', '01', 3]) {
+    await assert.rejects(capture({ instanceId: 'i', request: async () => makePage(offset) }, { views: ['text'] },
+      { sessionId: 's', serverInstanceId: 'i', durationMs: 0 }), { code: 'INVALID_RESPONSE' });
+  }
+  calls = 0;
+  await assert.rejects(capture({ instanceId: 'i', request: async () => makePage(String(calls++ * 2)) }, { views: ['text'] },
+    { sessionId: 's', serverInstanceId: 'i', durationMs: 0 }), error => {
+      assert.equal(error.code, 'INVALID_RESPONSE'); assert.equal(error.details.partialDataReturned, false);
+      assert.equal(error.details.observedBytes, 1); assert.equal(error.details.nextCursor, undefined); return true;
+    });
 });

@@ -167,6 +167,25 @@ node cli/st.js --config targets.json --target lab-a output follow --session sess
 
 退出码：0 请求成功，2 参数/配置，3 鉴权，4 身份/游标/历史冲突，5 等待超时，6 网络或执行未知，7 其他 API/操作失败，130 用户取消；error.code 更精确。operation get/find 成功查询失败终态仍返回 0；提交加 --wait 时失败终态返回错误，并在 details.operation 保留结果。
 
+### 4.1 推荐：一次有界紧凑采集
+
+现有配置直接复用，无需setup或额外令牌交接。先check，从结果明确选择sessionId和meta.serverInstanceId；独立版将node cli/st.js换成./st。以下ID为占位：
+
+```sh
+node cli/st.js --config targets.json --target lab-a capture --session SESSION_ID --instance INSTANCE_ID --start now --duration-ms 20000 --max-bytes 65536 --json
+node cli/st.js --config targets.json --target lab-a capture --session SESSION_ID --instance INSTANCE_ID --cursor NEXT_CURSOR --duration-ms 20000 --max-bytes 65536 --json
+```
+
+capture复用MCP serial_capture，不开关/发送、不申请租约，不需要外部timeout、Python或手写拼页。成功stdout只输出一个JSON：text为合并正文，raw为单个base64，logs为完整events。默认text/utf8、now、3000ms、16384字节；duration-ms为0–20000，0只抓当前可用数据；max-bytes为1–65536。沿cursor保持view/encoding/projection，不再传start。支持--token-stdin临时凭据，与普通读取相同。
+
+采集获批解码投影时显式--view logs --projection PROJECTION_ID，使用--max-events（默认100、最多256），不传max-bytes/encoding；raw不可传encoding。capture不接受format、timeout-ms、wait、写入或管理参数。CLI与MCP共用页数/结果预算、错误及续读契约，见第13.4节。
+
+- 正常duration/snapshot/completed以及limit/output_limit/page_limit均为采集成功，退出0；到达容量限制可能早于请求时长，必须看stopReason和hasMore，而不是只看退出码。hasMore只是最后读取时的积压状态。
+- sourceRange仅raw/text为{startByteOffset,endByteOffset}，十进制字符串、左闭右开，表示本次新消费的原始字节范围；无新字节或logs为null。不是设备日志行或设备时间，也不是text字符索引。text可能包含原cursor缓存的不完整字符，不能据此将正文与当前字节范围逐字符配对。
+- 接收首尾时间、sourceBytes/events/pages等来自stats；records是RX分块，不是设备日志行数。控制字符保持JSON转义，正文不筛选、不去重、不摘要、不按行重写。
+- 缺口、身份/实例变化、取消或网络失败不输出成功部分正文；保留原起点恢复信息，不自动跳过或重连。projection_failed是源解码状态，仍需检查projectionState；退出0不代表解码正常或设备正常。
+- output follow --format ndjson保留用于持续落盘；每行是响应页，不是一行设备日志。定时样本优先capture；不把外部timeout引发的CANCELLED误当采样到期。
+
 ## 5. 控制租约和人工接管
 
 先在 B 面板勾选组的控制租约权限；A 从 capabilities 取得当前 serverInstanceId，从 sessions list 取得 sessionId。租约默认 30 秒，允许 1–120 秒。每次新动作使用新的 request-id；网络失败保留原标识并查询状态，不自动重发申请/续租等未知变更。下列 srv-current、sess-42、lease-returned 均须替换：
@@ -471,6 +490,7 @@ HTTP新增GET `/api/v1/groups`、`/api/v1/ports`；POST `/api/v1/groups/{groupId
 - durationMs允许0–20,000；0表示连续读取当前可用页直到追上尾部或命中预算，不等新数据，非无限归档。text/raw每次最多65,536原始字节；logs默认100/最多256事件；各次最多256页。
 - start=now/earliest与cursor互斥；省略默认now。沿nextCursor续读必须保持view/encoding/projection。startCursor仅原调用传入的cursor，否则null，并不是对start请求自动创建的固定起点。若需可重读起点，先用底层read工具start=now取cursor再采样。
 - 结果含stopReason（duration/snapshot/limit/output_limit/page_limit/completed/projection_failed）、hasMore、completed和stats（sourceBytes/events/pages/elapsedMs/decodeWarning/firstReceivedAt/lastReceivedAt）。时间戳为B接收时刻；空值表示无可用接收时间。logs的sourceBytes为0，不把解码正文长度冒充原始字节量。hasMore只描述最后读取时是否仍落后，不承诺设备之后不再输出。
+- sourceRange在raw/text记录中核对页内和跨页连续后形成，左右端均为十进制字符串，endByteOffset不包含。仅记录本次消费源字节，无新字节或logs为null，不用nextCursor推测位置。text解码可能带上原cursor缓存字节，sourceBytes不等于text重新UTF-8编码长度。被结果预算拒绝的页不会推进sourceRange/nextCursor；错误不返回未交付数据的后继游标。
 - 采用现有raw/text长轮询或logs即时页加250ms有界间隔；不是SSE/无限follow。duration为采样循环预算，不是端到端硬截止，网络请求另有超时。不会隐式开关串口、获取租约、发送设备指令或启动解码器。
 - 聚合ok/data/meta序列化最多192KiB（留终态余量），MCP双包装加1024字节RPC余量仍限1MiB，全局待输出4MiB。整页放不下则不接受该页、保留前一nextCursor并报output_limit；首个页都放不下则RESULT_TOO_LARGE。控制字符保持JSON转义，不按行删除ANSI、采样裁剪消息或做不可核验的AI摘要。
 - 缺口/身份变化/取消/网络错误返回错误，**不伪装成功的部分采样**。details.partialDataReturned=false、resumeFromCursor为原传入cursor（可能null），observedBytes/observedEvents只是内部观察量；不能用未返回数据之后的游标继续而漏日志。已有earliestCursor等显式恢复字段保留。原起点是start时无法保证重发同一范围。

@@ -85,6 +85,14 @@ if (process.env.ST_EXECUTABLE) test('actual standalone executable works without 
   const checked = await invoke(['--config', config, '--target', 'lab', 'check', '--session', sessionId, '--json']);
   assert.equal(checked.code, 0, checked.stderr);
   assert.equal(JSON.parse(checked.stdout).data.output.text, '通用串口 bytes\n');
+  const captured = await invoke(['capture', '--session', sessionId, '--instance', info.serverInstanceId, '--start', 'earliest', '--duration-ms', '0', '--max-bytes', '65536', '--json']);
+  assert.equal(captured.code, 0, captured.stderr); assert.equal(captured.stderr, '');
+  const sample = JSON.parse(captured.stdout).data;
+  assert.equal(sample.text, '通用串口 bytes\n'); assert.equal(sample.stopReason, 'snapshot');
+  assert.deepEqual(sample.sourceRange, { startByteOffset: '0', endByteOffset: String(Buffer.byteLength(sample.text)) });
+  const continued = await invoke(['capture', '--session', sessionId, '--instance', info.serverInstanceId, '--cursor', sample.nextCursor, '--duration-ms', '30']);
+  assert.equal(continued.code, 0, continued.stderr); assert.equal(JSON.parse(continued.stdout).data.stopReason, 'duration');
+  assert.equal(JSON.parse(continued.stdout).data.sourceRange, null);
   const stdinConfig = path.join(directory, 'stdin-targets.json');
   fs.writeFileSync(stdinConfig, JSON.stringify({ targets: { lab: { endpoint: info.endpoint, expectedServiceId: serviceId, tokenFile: 'stdin.credential.json' } } }));
   const fromStdin = await invoke(['--config', stdinConfig, '--target', 'lab', 'credentials', 'set', '--token-stdin'], token + '\n');

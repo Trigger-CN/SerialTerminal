@@ -2,7 +2,7 @@
 
 本指南原 `serialterminal-cli-0.1.2-ai-test.tar.gz` 是纯Node源码客户端，需服务器Node.js>=22.12，不包含运行时；历史交付包保持不变。**无需Node的新平台包**为 `serialterminal-st-版本-linux-x64.tar.gz` / `win-x64.tar.gz`，含内嵌运行时的 `st` / `st.exe`，请先按 [独立可执行版](REMOTE_AGENT_STANDALONE.md) 解压配置；下文 `node cli/st.js` 直接替换为 `./st`（Windows `.\st.exe`），MCP command 改为可执行文件且删除 cli/st.js 参数。客户端不需要Electron、serialport、Python或项目依赖。
 
-A 是运行 AI 的服务器，B 是连接物理串口并运行 SerialTerminal GUI 的电脑。A 只经现有 SSH 隧道访问 B 的回环 API；物理串口仍由 B 唯一持有。`st` 的 shell CLI 与 MCP 共用同一个入口，但管理和便捷采样是 **MCP 工具**，没有 `st open`、`st configure`、`st capture` 这类 shell 子命令。
+A 是运行 AI 的服务器，B 是连接物理串口并运行 SerialTerminal GUI 的电脑。A 只经现有 SSH 隧道访问 B 的回环 API；物理串口仍由 B 唯一持有。st的CLI与MCP共用入口；有界采样同时支持CLI capture和MCP serial_capture。管理仍是MCP工具，没有st open或st configure shell子命令。
 
 ## 1. 先确认 B 端版本与授权
 
@@ -101,6 +101,20 @@ node cli/st.js --config targets.json --target lab check --session SESSION_ID --j
 ```
 
 这最多预览最早保留的 4096 字节，不改变设备状态。没有已打开连接时 sessions 可以为空；管理工具用 groups 发现关闭态分组，不要靠“唯一设备”猜 sessionId。
+
+### 4.1 复用配置直接采集，不写辅助脚本
+
+capture.1新包支持以下CLI。沿用已有targets.json（可通过--config指向原文件，凭据路径仍相对原配置），不要求重新setup。先check取得当前实例与明确选择的会话，再运行：
+
+```sh
+./st --config targets.json --target lab capture --session SESSION_ID --instance INSTANCE_ID --start now --duration-ms 20000 --max-bytes 65536 --json
+```
+
+期望单个JSON包含data.text、sourceRange、stats、stopReason和nextCursor。正常duration退出0；预算提前停止时同样退出0，但stopReason标明limit/output_limit/page_limit，用nextCursor续读，不再传start。无输出也正常结束，不触发重开。无需外部timeout、Python、拼页或关键词规则。二进制用--view raw；获批投影用--view logs --projection ID --max-events N，不能混用text/raw预算。
+
+核验字节范围连续、时间为B接收时刻、控制字符转义和错误不伪装成功。sourceRange仅本次消费的raw/text字节，左闭右开；空采样/logs为null，text游标可能携带前次未完整字符。分块数/分页数不是设备日志行。正文分析留给调用方，不能把未出现关键词等同完整证明设备无故障。output follow NDJSON仍保留用于持续落盘。
+
+已有用户报告旧0.1.2 Linux独立st的help、认证check、4096字节预览及约20秒follow（约9400字节）成功；整包缺样例导致清单不全与二进制校验成功应分别记录。这不等于本次capture.1、MCP或故障恢复的实机验收。
 
 ## 5. 把 MCP 配给服务器上的 AI
 

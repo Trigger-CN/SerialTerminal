@@ -86,6 +86,14 @@ node cli/st.js --config targets.json --target lab check --session SESSION_ID --j
 
 预期：`data.output.text` 出现设备输出。预览固定读取最早保留的最多4096字节，可能为空或截断；设备尚无输出时为空并不表示 SSH 失败。此命令不申请控制、不发送、不改变设备状态，也不会自动选择会话或信任陌生服务。
 
+需要约20秒的紧凑样本时，优先使用capture，不用timeout/Python或手动拼页。INSTANCE_ID取check结果meta.serverInstanceId：
+
+```sh
+node cli/st.js --config targets.json --target lab capture --session SESSION_ID --instance INSTANCE_ID --start now --duration-ms 20000 --max-bytes 65536 --json
+```
+
+正常到期退出0，返回合并text、sourceRange、stats、stopReason和nextCursor。容量预算可能提前停止，按nextCursor保持同视图/编码续读。sourceRange是本次原始字节左闭右开范围，不是设备日志行；空采样为null。正文不筛选/摘要，缺口/网络失败不伪装成功。独立版将node cli/st.js替换为./st。已有配置可直接用，不必重新setup。
+
 需要实时查看时：
 
 ```sh

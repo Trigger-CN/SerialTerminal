@@ -89,7 +89,7 @@ async function build({ runtimeDirectory, output }) {
   if (prepared.error || prepared.status !== 0) throw new Error('SEA generation failed: ' + (prepared.error?.message || prepared.stderr));
   const revision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' });
   if (revision.status !== 0) throw new Error('Cannot identify source revision');
-  const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'))).version + '-setup.1';
+  const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'))).version + '-capture.1';
   const sourceFiles = Object.fromEntries(CLIENTS.map(file => [file, sha256(fs.readFileSync(path.join(ROOT, file)))]));
   const { inject } = require('postject'), results = [];
   for (const platform of ['linux-x64', 'win-x64']) {

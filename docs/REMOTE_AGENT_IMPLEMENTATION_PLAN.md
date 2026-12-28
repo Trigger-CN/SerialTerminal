@@ -375,3 +375,11 @@ AI端终端配置凭据（本次使用或显式保存文件）
 - 自动生成私密随机凭据文件、备份旧配置并原子激活，只改变选定target；旧tokenEnv/误填引用/模板及旧空凭据不再要求手工修复。旧凭据不覆盖/删除，多目标不猜测或切默认，MCP仍显式target且协议输入不交互。
 - 保留显式credentials set的离线新建兼容路径；文档将setup前置为主流程。新增7项setup测试覆盖无配置一条settoken→check、旧模板/混填/空文件迁移、重复设置/备份、多目标默认、身份/认证/取消/并发变更/链接/不安全地址和错误不泄密。Node22源码全量1069/1069通过；真实PTY隐藏输入→核对身份y→保存通过，Ctrl+C退出130恢复终端。打包名增加setup.1区分旧包且不覆盖。
 - setup.1候选Windows独立exe启用后的全量1070/1070通过（零失败/取消/跳过）：从空目录一条settoken自动配置、默认check、重复设置、MCP会话/审计/logs/capture；仅复制exe，PATH/NODE_PATH不含Node/源码/外部模块，并验证NODE_OPTIONS不注入模块。两平台归档七文件allowlist、源码/内部/外部SHA256、Linux0755、ELF64完整SEA note/加载器和PE x64静态检查通过；历史三个源码包及两个独立包/校验不变。Linux尚未执行，不构成真实设备/实际AI客户端验收。最终归档提取后的验证与校验值随新版另附VALIDATION交付。
+
+### 16.6 CLI有界紧凑采集与来源范围
+
+- 基于用户旧Linux独立st实测反馈：读取/持续观测成功，但逐页NDJSON包装与外部timeout迫使AI手写拼页。保留该旧包运行证据，不扩张为新包/MCP/故障恢复验收。
+- 新增CLI capture，显式session/instance、支持duration-ms、start/cursor、raw/text或获批logs预算，复用MCP共用capture-client；不改B API、不增加依赖或配置。单JSON合并正文，到期正常退出0；容量/页/输出预算提前结束须看stopReason/hasMore/nextCursor。
+- 共用data.sourceRange为本次新消费raw/text字节的十进制左闭右开范围，页内/跨页验证连续；空采样/logs为null，不伪造设备时间或行数。text可能包含原cursor缓存字符，不与字符数等同。预算拒绝页不推进范围/游标；错误不伪装成功部分结果。
+- 保留NDJSON、raw字节及logs授权，不增加关键词/行解析/筛选/摘要/ready判断。已有targets与凭据直接复用，无需再次setup。独立包版本0.1.2-capture.1，保留setup能力；所有历史包/校验不覆盖。
+- 新增CLI真实子进程测试覆盖正常采样/续读/空输出到期/会话结束/raw/logs/错误参数/身份/游标/缺口/网络，合成测试覆盖取消、跨页UTF8、控制字符、大整数范围与预算回退。相关27/27、官方Node22源码全量1075/1075通过；启用候选Windows独立exe全量1076/1076通过，均零失败/取消/跳过。无Node PATH/源码/外部模块下capture范围/续读/正常到期及原setup/MCP通过；两平台来源/归档/SEA/架构/0755/许可静态核验及六文档/语法检查通过，历史7归档及校验不变。最终包提取后的验证另附VALIDATION；新Linux仅静态，未新增实机/实际AI验收。

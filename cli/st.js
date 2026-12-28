@@ -9,6 +9,7 @@ const { apiError } = require('../src/remote/api-contract');
 const { waitOperation } = require('../src/remote/operation-client');
 const { readLogs } = require('../src/remote/logs-client');
 const { setup } = require('../src/remote/setup-client');
+const { capture } = require('../src/remote/capture-client');
 
 const HELP = `SerialTerminal client (Node >= 22.12)
   node cli/st.js setup [--endpoint URL] [--target NAME] [--service-id ID] [--token-stdin]
@@ -25,6 +26,7 @@ const HELP = `SerialTerminal client (Node >= 22.12)
   node cli/st.js --config FILE --target NAME logs read --session ID --projection ID --instance ID --start earliest --max-events 100 --max-result-bytes 131072 --json
   node cli/st.js --config FILE --target NAME output read --session ID --start earliest --view text --json
   node cli/st.js --config FILE --target NAME output follow --session ID --cursor CURSOR --view text --format ndjson
+  node cli/st.js capture --session ID --instance ID --start now --duration-ms 20000 --max-bytes 65536 --json
   node cli/st.js --config FILE --target NAME control acquire --session ID --instance ID --request-id ID --controller NAME --ttl-ms 30000 --json
   node cli/st.js --config FILE --target NAME control renew --lease ID --instance ID --request-id ID --ttl-ms 30000 --json
   node cli/st.js --config FILE --target NAME control release --lease ID --instance ID --request-id ID --json
@@ -43,12 +45,13 @@ setup / standalone --settoken validates online; first identity requires terminal
 credentials set is the advanced offline NEW tokenFile-only path; it does not change target configuration.
 --token-stdin temporarily overrides the configured source for ordinary API commands; does not save.
 WARNING: --settoken values can appear in shell history and process listings. Prefer hidden input or --token-stdin.
+capture returns one compact JSON sample; duration/snapshot/limits are normal stops. Check stopReason, hasMore and nextCursor; no content filtering.
 MCP never prompts or consumes credential stdin. SSH tunnels are managed separately.
 `;
 function parse(args) {
   const options = {}, words = [];
   const flags = new Set(['json', 'help', 'wait', 'stdio', 'token-stdin']);
-  const values = new Set(['config', 'target', 'endpoint', 'service-id', 'settoken', 'session', 'projection', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'max-events', 'max-result-bytes', 'timeout-ms', 'format', 'lease', 'instance', 'request-id', 'controller', 'ttl-ms', 'text', 'hex', 'base64', 'newline', 'expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes', 'id']);
+  const values = new Set(['config', 'target', 'endpoint', 'service-id', 'settoken', 'session', 'projection', 'start', 'cursor', 'view', 'encoding', 'duration-ms', 'max-bytes', 'max-events', 'max-result-bytes', 'timeout-ms', 'format', 'lease', 'instance', 'request-id', 'controller', 'ttl-ms', 'text', 'hex', 'base64', 'newline', 'expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes', 'id']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { words.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -79,11 +82,12 @@ async function run(args, { env = process.env, stdout = process.stdout, stdin = p
   }
   const common = ['config', 'target', 'json', ...(command === 'credentials set' ? ['settoken'] : [])];
   const outputOptions = ['session', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'timeout-ms', 'format'];
+  const captureOptions = ['session', 'instance', 'view', 'encoding', 'projection', 'start', 'cursor', 'duration-ms', 'max-bytes', 'max-events'];
   const controlOptions = command === 'control acquire' ? ['session', 'instance', 'request-id', 'controller', 'ttl-ms']
     : command === 'control renew' ? ['lease', 'instance', 'request-id', 'ttl-ms'] : ['lease', 'instance', 'request-id'];
   const operationOptions = ['instance', 'request-id', 'id'];
   const submitOptions = ['session', 'instance', 'request-id', 'timeout-ms', 'wait', ...(command === 'wait-for' ? ['cursor'] : ['lease', 'text', 'hex', 'base64', 'encoding', 'newline']), ...(command === 'write' ? [] : ['expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes'])];
-  const allowed = new Set([...common, ...(!['mcp serve', 'targets list'].includes(command) ? ['token-stdin'] : []), ...(command === 'mcp serve' ? ['stdio'] : command === 'check' ? ['session'] : command === 'logs read' ? ['session', 'projection', 'instance', 'start', 'cursor', 'max-events', 'max-result-bytes'] : command === 'audit read' ? ['instance', 'start', 'cursor', 'max-events'] : command.startsWith('output ') ? outputOptions : command.startsWith('control ') ? controlOptions : command.startsWith('operation ') ? operationOptions : ['write', 'wait-for', 'exchange'].includes(command) ? submitOptions : [])]);
+  const allowed = new Set([...common, ...(!['mcp serve', 'targets list'].includes(command) ? ['token-stdin'] : []), ...(command === 'mcp serve' ? ['stdio'] : command === 'check' ? ['session'] : command === 'capture' ? captureOptions : command === 'logs read' ? ['session', 'projection', 'instance', 'start', 'cursor', 'max-events', 'max-result-bytes'] : command === 'audit read' ? ['instance', 'start', 'cursor', 'max-events'] : command.startsWith('output ') ? outputOptions : command.startsWith('control ') ? controlOptions : command.startsWith('operation ') ? operationOptions : ['write', 'wait-for', 'exchange'].includes(command) ? submitOptions : [])]);
   for (const key of Object.keys(o)) if (!allowed.has(key)) throw apiError('INVALID_ARGUMENT', `Option ${key} is not valid for this command`);
   const configFile = o.config || env.SERIALTERMINAL_CONFIG || 'targets.json';
   let config;
@@ -111,7 +115,7 @@ async function run(args, { env = process.env, stdout = process.stdout, stdin = p
     stdout.write(JSON.stringify({ ok: true, data: { target, saved: true, encrypted: false } }) + '\n');
     return;
   }
-  const knownCommands = ['mcp serve', 'check', 'targets inspect', 'capabilities', 'sessions list', 'logs read', 'audit read', 'output read', 'output follow', 'control acquire', 'control renew', 'control release', 'write', 'wait-for', 'exchange', 'operation get', 'operation find', 'operation cancel'];
+  const knownCommands = ['mcp serve', 'check', 'targets inspect', 'capabilities', 'sessions list', 'capture', 'logs read', 'audit read', 'output read', 'output follow', 'control acquire', 'control renew', 'control release', 'write', 'wait-for', 'exchange', 'operation get', 'operation find', 'operation cancel'];
   if (!knownCommands.includes(command)) throw apiError('INVALID_ARGUMENT', 'Unknown command; use --help');
   const token = o['token-stdin'] ? await readToken({ input: stdin, prompt: stderr, fromStdin: true, signal }) : undefined;
   const client = targetClient(config, target, env, token);
@@ -140,6 +144,13 @@ async function run(args, { env = process.env, stdout = process.stdout, stdin = p
   }
   if (command === 'targets inspect' || command === 'capabilities') result = await client.request('capabilities', { signal });
   else if (command === 'sessions list') result = await client.request('sessions', { signal });
+  else if (command === 'capture') {
+    if (!o.session || !o.instance) throw apiError('INVALID_ARGUMENT', '--session and --instance are required for capture');
+    const capabilities = await client.request('capabilities', { signal });
+    result = await capture(client, capabilities.data, { sessionId: o.session, serverInstanceId: o.instance,
+      view: o.view, encoding: o.encoding, projectionId: o.projection, start: o.start, cursor: o.cursor,
+      durationMs: o['duration-ms'], maxBytes: o['max-bytes'], maxEvents: o['max-events'] }, signal);
+  }
   else if (command === 'logs read') {
     if (!o.instance || !o.session || !o.projection) throw apiError('INVALID_ARGUMENT', '--instance, --session and --projection are required for logs');
     const capabilities = await client.request('capabilities', { signal });

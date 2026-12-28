@@ -25,7 +25,7 @@ async function capture(client, capabilities, input, signal) {
   const started = performance.now(), deadline = started + duration;
   const data = { sessionId: input.sessionId, view, ...(view === 'text' ? { encoding, text: '' } : {}),
     ...(view === 'raw' ? { base64: '' } : {}), ...(view === 'logs' ? { projectionId: input.projectionId, events: [] } : {}),
-    startCursor, nextCursor: cursor || null, stopReason: duration ? 'duration' : 'snapshot', completed: false, hasMore: false,
+    startCursor, nextCursor: cursor || null, sourceRange: null, stopReason: duration ? 'duration' : 'snapshot', completed: false, hasMore: false,
     stats: { sourceBytes: 0, events: 0, pages: 0, elapsedMs: 0, decodeWarning: false, firstReceivedAt: null, lastReceivedAt: null } };
   const chunks = [];
   const result = () => ({ ok: true, data, meta });
@@ -49,7 +49,18 @@ async function capture(client, capabilities, input, signal) {
           (view === 'text' && typeof value.text !== 'string')) throw apiError('INVALID_RESPONSE', 'Capture page has unexpected source or shape');
       const bytes = view === 'logs' ? 0 : value.records.reduce((sum, record) => sum + record.byteLength, 0);
       if (data.stats.sourceBytes + bytes > maxBytes) throw apiError('INVALID_RESPONSE', 'Capture page exceeded source budget');
-      const oldText = data.text, oldCount = data.events?.length, oldProjectionState = data.projectionState;
+      let sourceRange = data.sourceRange;
+      if (view !== 'logs') {
+        let end = sourceRange?.endByteOffset;
+        for (const record of value.records) {
+          if (typeof record.byteOffset !== 'string' || !/^(0|[1-9]\d*)$/.test(record.byteOffset) ||
+              (end !== undefined && record.byteOffset !== end)) throw apiError('INVALID_RESPONSE', 'Capture source byte ranges are invalid or discontinuous');
+          end = String(BigInt(record.byteOffset) + BigInt(record.byteLength));
+          sourceRange = { startByteOffset: sourceRange?.startByteOffset ?? record.byteOffset, endByteOffset: end };
+        }
+      }
+      const oldText = data.text, oldCount = data.events?.length, oldProjectionState = data.projectionState, oldRange = data.sourceRange;
+      data.sourceRange = sourceRange;
       if (view === 'logs') data.projectionState = value.projectionState;
       if (view === 'text') data.text += value.text;
       if (view === 'logs') data.events.push(...value.events);
@@ -64,6 +75,7 @@ async function capture(client, capabilities, input, signal) {
         data.base64 = Buffer.concat([...chunks, raw]).toString('base64');
       }
       if (Buffer.byteLength(JSON.stringify(result())) + 4096 > CAPTURE_LIMITS.resultBytes) {
+        data.sourceRange = oldRange;
         if (view === 'text') data.text = oldText;
         if (view === 'logs') data.events.length = oldCount;
         if (view === 'raw') data.base64 = Buffer.concat(chunks).toString('base64');
