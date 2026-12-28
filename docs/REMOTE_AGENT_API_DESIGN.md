@@ -507,7 +507,7 @@ st --config targets.json --target lab-a control release --instance srv-9 --lease
 
 行为约定：
 
-- endpoint来自显式target；凭据来自tokenEnv/tokenFile，普通CLI可--token-stdin仅本次替代。独立--settoken TOKEN是credentials set快捷入口，需显式target/tokenFile，仅离线新建不覆盖、不联网；不能与API/MCP命令或--token-stdin混用。参数值可能暴露于Shell历史/进程列表，固定警告、不回显；更安全方式仍隐藏输入/管道。无临时--endpoint，令牌不进URL，保存成功不代表认证成功。
+- 普通命令从配置target加载endpoint及tokenEnv/tokenFile，--token-stdin仅本次替代。setup、TTY无参数和独立--settoken可初始化：默认当前目录targets.json/首目标lab/回环17322；在线验证令牌，首次仅capabilities GET发现且需核对B身份（非交互显式--service-id），已钉住身份不静默更换。自动生成私密随机凭据文件、备份并原子更新所选target，不覆盖旧凭据或其他target；config变更检测失败不激活。--endpoint/--service-id仅此入口接受，不能临时绕过普通命令身份。显式credentials set仍保留离线新建tokenFile兼容；参数令牌有Shell历史/进程列表风险，优先隐藏输入，MCP不交互或初始化。
 - 有限命令成功时 stdout 为单个 JSON 对象；错误/诊断写 stderr，失败不保证 stdout 有结果。follow 必须 NDJSON，每页一个封装，不执行设备 ANSI 控制字符。
 - raw 以 Base64 返回，没有另设交互终端或文件导出模式；需要保存时由调用者显式重定向结果。
 - 退出码：0 请求/查询成功；2 参数/配置；3 鉴权/权限；4 服务身份、实例、游标或历史缺口；5 等待超时；6 网络/未知执行；7 其他 API/操作失败；130 用户取消。租约/BUSY 等其他 API 错误通常归 7，精确原因看 error.code。查询到失败终态仍可返回 0，提交加 --wait 则按终态报错并保留 details.operation。

@@ -8,8 +8,12 @@ const { readToken, saveCredential } = require('../src/remote/credentials');
 const { apiError } = require('../src/remote/api-contract');
 const { waitOperation } = require('../src/remote/operation-client');
 const { readLogs } = require('../src/remote/logs-client');
+const { setup } = require('../src/remote/setup-client');
 
 const HELP = `SerialTerminal client (Node >= 22.12)
+  node cli/st.js setup [--endpoint URL] [--target NAME] [--service-id ID] [--token-stdin]
+  node cli/st.js --settoken TOKEN [--endpoint URL] [--target NAME] [--service-id ID]
+  node cli/st.js check --json
   node cli/st.js --config FILE targets list --json
   node cli/st.js --config FILE --target NAME targets inspect --json
   node cli/st.js --config FILE --target NAME credentials set [--token-stdin] --json
@@ -33,16 +37,18 @@ const HELP = `SerialTerminal client (Node >= 22.12)
   node cli/st.js --config FILE --target NAME mcp serve --stdio
 Target config: {"targets":{"lab":{"endpoint":"http://127.0.0.1:17322/api/v1","expectedServiceId":"...","tokenEnv":"LAB_TOKEN"}}}
 Credentials: exactly one tokenEnv or tokenFile per target. tokenFile is relative to the config file, contains version/target/serviceId/token JSON, and must be current-user-only.
-credentials set creates a NEW plaintext tokenFile (never overwrites); hidden terminal input or --token-stdin. No network request.
---token-stdin temporarily overrides the configured source for non-MCP API commands; does not save.
---settoken TOKEN is a credentials set shortcut (also accepted with that command); no API command may be combined.
+Run without arguments in a terminal, or use setup, to verify access and create config/credentials automatically.
+Default config: ./targets.json (or --config / SERIALTERMINAL_CONFIG). First target: lab; default endpoint: loopback port 17322.
+setup / standalone --settoken validates online; first identity requires terminal confirmation or --service-id from B. Pinned identities never change silently.
+credentials set is the advanced offline NEW tokenFile-only path; it does not change target configuration.
+--token-stdin temporarily overrides the configured source for ordinary API commands; does not save.
 WARNING: --settoken values can appear in shell history and process listings. Prefer hidden input or --token-stdin.
 MCP never prompts or consumes credential stdin. SSH tunnels are managed separately.
 `;
 function parse(args) {
   const options = {}, words = [];
   const flags = new Set(['json', 'help', 'wait', 'stdio', 'token-stdin']);
-  const values = new Set(['config', 'target', 'settoken', 'session', 'projection', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'max-events', 'max-result-bytes', 'timeout-ms', 'format', 'lease', 'instance', 'request-id', 'controller', 'ttl-ms', 'text', 'hex', 'base64', 'newline', 'expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes', 'id']);
+  const values = new Set(['config', 'target', 'endpoint', 'service-id', 'settoken', 'session', 'projection', 'start', 'cursor', 'view', 'encoding', 'max-bytes', 'max-events', 'max-result-bytes', 'timeout-ms', 'format', 'lease', 'instance', 'request-id', 'controller', 'ttl-ms', 'text', 'hex', 'base64', 'newline', 'expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes', 'id']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { words.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -58,8 +64,15 @@ function parse(args) {
 async function run(args, { env = process.env, stdout = process.stdout, stdin = process.stdin, stderr = process.stderr, signal } = {}) {
   const { options: o, command: requestedCommand } = parse(args);
   const settingToken = Object.hasOwn(o, 'settoken');
-  if (settingToken && (o.help || o['token-stdin'] || (requestedCommand && requestedCommand !== 'credentials set'))) throw apiError('INVALID_ARGUMENT', '--settoken cannot be combined with another command, --help or --token-stdin');
-  const command = settingToken ? 'credentials set' : requestedCommand;
+  if (settingToken && (o.help || o['token-stdin'] || (requestedCommand && !['credentials set', 'setup'].includes(requestedCommand)))) throw apiError('INVALID_ARGUMENT', '--settoken cannot be combined with another command, --help or --token-stdin');
+  const command = (settingToken && requestedCommand !== 'credentials set') || requestedCommand === 'setup' || (!args.length && stdin.isTTY) ? 'setup' : requestedCommand;
+  if (command === 'setup' && !o.help) {
+    const allowed = new Set(['config', 'target', 'endpoint', 'service-id', 'settoken', 'token-stdin', 'json']);
+    for (const key of Object.keys(o)) if (!allowed.has(key)) throw apiError('INVALID_ARGUMENT', 'Unsupported setup option; use --help');
+    const data = await setup(o, { env, input: stdin, output: stderr, signal });
+    stdout.write(JSON.stringify({ ok: true, data }) + '\n');
+    return;
+  }
   if (o.help || !command) {
     stdout.write(isSea() ? HELP.replace('SerialTerminal client (Node >= 22.12)', 'SerialTerminal standalone client (Node runtime included)').replaceAll('node cli/st.js', basename(process.execPath)) : HELP);
     return;
@@ -72,7 +85,13 @@ async function run(args, { env = process.env, stdout = process.stdout, stdin = p
   const submitOptions = ['session', 'instance', 'request-id', 'timeout-ms', 'wait', ...(command === 'wait-for' ? ['cursor'] : ['lease', 'text', 'hex', 'base64', 'encoding', 'newline']), ...(command === 'write' ? [] : ['expect-text', 'expect-hex', 'match-encoding', 'max-response-bytes'])];
   const allowed = new Set([...common, ...(!['mcp serve', 'targets list'].includes(command) ? ['token-stdin'] : []), ...(command === 'mcp serve' ? ['stdio'] : command === 'check' ? ['session'] : command === 'logs read' ? ['session', 'projection', 'instance', 'start', 'cursor', 'max-events', 'max-result-bytes'] : command === 'audit read' ? ['instance', 'start', 'cursor', 'max-events'] : command.startsWith('output ') ? outputOptions : command.startsWith('control ') ? controlOptions : command.startsWith('operation ') ? operationOptions : ['write', 'wait-for', 'exchange'].includes(command) ? submitOptions : [])]);
   for (const key of Object.keys(o)) if (!allowed.has(key)) throw apiError('INVALID_ARGUMENT', `Option ${key} is not valid for this command`);
-  const config = loadConfig(o.config || env.SERIALTERMINAL_CONFIG);
+  const configFile = o.config || env.SERIALTERMINAL_CONFIG || 'targets.json';
+  let config;
+  try { config = loadConfig(configFile); }
+  catch (error) {
+    if (error.code === 'ENOENT') throw apiError('INVALID_CONFIG', 'No target configuration found. Run st setup first; no JSON editing is needed');
+    throw error;
+  }
   if (command === 'targets list') {
     stdout.write(JSON.stringify({ ok: true, data: Object.entries(config.targets).map(([target, value]) => ({ target, expectedServiceId: value?.expectedServiceId, default: config.defaultTarget === target })) }) + '\n');
     return;

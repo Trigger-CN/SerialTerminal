@@ -97,7 +97,7 @@ serviceId 是错误路由检查，不能代替加密身份认证。复制 B 的�
 
 ### 3.2 配置与选择规则
 
-当前源码支持targets.json每目标二选一tokenEnv/tokenFile；保留下面环境变量示例，文件用法见[使用说明第3节](REMOTE_AGENT_USAGE.md#3-a配置多个目标)。已交付旧归档仍仅tokenEnv，必须新构建才有文件能力。B的safeStorage不变；A文件是受限明文。可显式--settoken TOKEN离线保存，但有Shell历史/进程参数暴露风险，推荐隐藏输入/管道：
+当前支持targets.json每目标二选一tokenEnv/tokenFile；日常用setup自动配置，不再手写JSON，详见[使用说明第3节](REMOTE_AGENT_USAGE.md#3-a配置多个目标)。B的safeStorage不变；A文件是受限明文。独立--settoken现走在线初始化/迁移；显式credentials set才是离线新建。参数仍有历史/进程风险，推荐隐藏输入。下面环境变量示例保留为高级兼容参考。
 
 ```json
 {
@@ -332,7 +332,7 @@ M3 门槛：实际 Agent 可按文档完成完整流程；权限与失败路径�
 
 ### 16.2 建议实施顺序
 
-1. **P0-A：终端输入和本地凭据文件（源码已实现）。** credentials set要求显式--target/tokenFile，可隐藏输入或--token-stdin保存新文件；新增独立--settoken TOKEN快捷设置（也可与credentials set同用），不回显但警告argv风险，拒绝与其他命令/--token-stdin/--help混用，仍不覆盖。普通CLI --token-stdin临时使用不落盘；保留tokenEnv，不依赖特定AI环境、不改服务器。
+1. **P0-A：终端输入和本地凭据文件（源码已实现）。** 初版credentials set要求显式target/tokenFile，独立--settoken为离线别名；用户实际反馈首次体验失败后已由16.5的自动setup替代。显式credentials set仍兼容离线新建；普通CLI --token-stdin临时使用不落盘。
    - MCP启动读取tokenFile或tokenEnv，禁止--token-stdin/运行中提示；stdout仅协议。管道输入读至EOF、最多4096字节单行令牌；交互输入回车提交、可退格/Ctrl+C，恢复原终端模式。
    - tokenFile相对targets.json目录，JSON version/target/serviceId/token绑定，最多16KiB，无回退/搜索。set不联网、不覆盖；空文件先限制权限再写入，失败保留用于人工检查，不自动删除/改宽权限。POSIX当前uid且无group/other访问，Windows使用自带PowerShell当前用户受保护ACL；链接/多硬链接拒绝。
    - 初次凭据增量新增8项测试，相关29/29、全量1058/1058通过；本次settoken另增2项，含缺参/冲突/重复/错误不泄密及解包参数设置→文件MCP，全量1060/1060通过，均零失败/取消/跳过。Windows真实ACL与真实PTY隐藏输入/取消(130)已验；只用合成令牌，无真实凭据入代码/输出/包。本地仍Windows/Node20.16.0，POSIX分支、Node>=22.12和实际AI互通不宣称已验。
@@ -367,3 +367,11 @@ AI端终端配置凭据（本次使用或显式保存文件）
 - CLI/MCP、`credentials set` 与 `--settoken TOKEN` 参数不改变，帮助按源码/SEA显示启动方式。独立版运行不需要Node，SSH/B应用/OS运行库仍需自行准备；Windows凭据仍用系统PowerShell。
 - 验证包含bundle离源启动、tar权限和通过ST_EXECUTABLE显式指定真实产物的无Node PATH/凭据/CLI/MCP模拟API检查；不把构建或源码回归视为Linux运行/真实AI验收。详情见[st独立版说明](REMOTE_AGENT_STANDALONE.md)。
 - 本地证据：官方Node22.24.0全量1062/1062通过（零失败/取消/跳过）；Windows候选exe在仅复制二进制的独立目录、PATH无Node/外部模块条件下真实CLI/凭据/MCP模拟API测试3/3通过。Linux只验证ELF64 x86_64、动态加载器、完整SEA note、0755及文件/归档校验，未执行；postject节名/签名警告保留，不宣称代码签名、Linux/实机AI验收。旧三归档及SHA文件核对不变。
+
+### 16.5 首次配置体验修正
+
+- 用户在Linux执行旧st命令已到达JS参数/配置校验阶段，但旧流程要求手建targets.json、切换tokenEnv/tokenFile及预防文件冲突，属于工具缺陷；不继续让用户手改文件补救。该反馈证明旧Linux二进制能启动，不等于全部Linux/凭据/MCP验收。
+- 新增setup，TTY直接st进入引导；独立--settoken也在线初始化/迁移/轮换。自动默认当前targets.json、首lab和回环17322，隐藏输入并验证API，首次身份显示核对或非交互--service-id；旧钉住身份不静默改变。
+- 自动生成私密随机凭据文件、备份旧配置并原子激活，只改变选定target；旧tokenEnv/误填引用/模板及旧空凭据不再要求手工修复。旧凭据不覆盖/删除，多目标不猜测或切默认，MCP仍显式target且协议输入不交互。
+- 保留显式credentials set的离线新建兼容路径；文档将setup前置为主流程。新增7项setup测试覆盖无配置一条settoken→check、旧模板/混填/空文件迁移、重复设置/备份、多目标默认、身份/认证/取消/并发变更/链接/不安全地址和错误不泄密。Node22源码全量1069/1069通过；真实PTY隐藏输入→核对身份y→保存通过，Ctrl+C退出130恢复终端。打包名增加setup.1区分旧包且不覆盖。
+- setup.1候选Windows独立exe启用后的全量1070/1070通过（零失败/取消/跳过）：从空目录一条settoken自动配置、默认check、重复设置、MCP会话/审计/logs/capture；仅复制exe，PATH/NODE_PATH不含Node/源码/外部模块，并验证NODE_OPTIONS不注入模块。两平台归档七文件allowlist、源码/内部/外部SHA256、Linux0755、ELF64完整SEA note/加载器和PE x64静态检查通过；历史三个源码包及两个独立包/校验不变。Linux尚未执行，不构成真实设备/实际AI客户端验收。最终归档提取后的验证与校验值随新版另附VALIDATION交付。

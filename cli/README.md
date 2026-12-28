@@ -4,7 +4,7 @@
 
 以下保留原 `serialterminal-cli-版本.tar.gz` **源码便携包**说明：它用于上传到运行 Agent 的服务器（A），访问另一台连接物理串口并运行 SerialTerminal 的电脑（B）。无需复制整个项目或 npm install、Electron、串口驱动、管理员安装，但该源码包仍需 **Node.js >=22.12** 和 SSH 客户端；它不含 Node 运行时，不要与新的 st 独立版混淆。
 
-B 必须运行包含 Remote Agent 功能的当前版本并保持 GUI 运行；旧的正式版若没有该面板，仅上传本 CLI 无法启用远程功能。所有命令始终显式选择 target。首次只测读取即可。
+B 必须运行包含 Remote Agent 功能的当前版本并保持 GUI 运行；仅上传本 CLI 无法启用旧版没有的功能。首次用setup生成默认target，之后普通CLI可复用；多目标不猜测，MCP仍显式固定target。
 
 ## 本轮服务器 AI 测试入口
 
@@ -50,46 +50,25 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 
 两种方式都让 A 访问自身回环 17322，B API 仍仅回环监听。A 的 forwarded port 与 B 面板 Host 设置需一致；SSH 由部署者管理，CLI 不自动建隧道或重连。
 
-在服务器另一个终端进入解压目录，将 `targets.example.json` 复制为 `targets.json`，把 `expectedServiceId` 改成 B 面板的真实 serviceId。endpoint 和别名 lab 可先保持原值。
+在服务器另一个终端进入解压目录，**直接初始化，无需复制或编辑JSON**：
 
 ```sh
-cp targets.example.json targets.json
+node cli/st.js setup
 ```
 
-Linux/macOS 的 Bash 中隐式输入令牌，避免出现在历史或终端回显：
+独立可执行版只需运行 `./st`（或 `./st setup`）；Windows运行 `.\st.exe`。地址回车使用默认17322，隐藏输入令牌，再核对显示serviceId与B面板一致并确认。工具验证成功后自动创建targets.json、首目标lab/defaultTarget及私密凭据文件。
+
+原 `--settoken TOKEN` 现在也会自动初始化/迁移/轮换：
 
 ```sh
-read -r -s -p 'API token: ' SERIALTERMINAL_LAB_TOKEN; printf '\n'
-export SERIALTERMINAL_LAB_TOKEN
+node cli/st.js --settoken TOKEN --json
 ```
 
-Windows PowerShell 可使用：
+参数值仍可能进入Shell历史/进程列表，优先用setup隐藏输入。非交互首次提供B面板身份：`setup --endpoint URL --service-id ID --token-stdin`，令牌单行至EOF。已有正常身份不会静默变更。默认从当前目录targets.json加载，--config/环境变量可覆盖。
 
-```powershell
-Copy-Item targets.example.json targets.json
-$secret = Read-Host 'API token' -AsSecureString
-$credential = New-Object System.Net.NetworkCredential('', $secret)
-$env:SERIALTERMINAL_LAB_TOKEN = $credential.Password
-Remove-Variable credential, secret
-```
+已有tokenEnv、模板tokenFile混填、手动建立的空凭据文件不再阻碍初始化：工具只迁移选定target，生成新凭据名并备份旧配置，旧凭据及其他target不动。多目标无默认时用--target明确选择；不用手工编辑。连接/认证/身份检查失败不激活配置。凭据为当前用户专属权限的明文；不提权、不降级，不得上传真实文件/备份。
 
-### 推荐：终端输入后保存凭据文件
-
-在targets.json中将 `"tokenEnv":"SERIALTERMINAL_LAB_TOKEN"` 替换为 `"tokenFile":"lab.credential.json"`，二者不能同时配置。然后在AI端终端执行：
-
-```sh
-node cli/st.js --config targets.json --target lab credentials set --json
-```
-
-隐藏输入后回车即可。文件路径相对targets.json目录；set只新建、不覆盖、不联网。文件未加密，先设置当前用户专属权限后写入，CLI/MCP均检查权限并核对文件内target/serviceId。父目录应已存在且由自己控制；Windows依赖自带PowerShell设置/验证ACL，失败不降级。之后check和MCP无需父进程继承令牌变量。轮换请改用新文件名，不自动覆盖旧文件；真实文件不可入Git/上传/打包。
-
-也支持直接参数快捷设置：
-
-```sh
-node cli/st.js --config targets.json --target lab --settoken TOKEN --json
-```
-
-它复用上述tokenFile新建规则，只保存不联网；不能和其他命令或--token-stdin混用。**TOKEN作为参数可能被Shell历史和进程列表记录**，程序不会回显但无法消除该风险。更安全的隐藏输入方式仍是credentials set；仅本次不保存可对普通CLI用--token-stdin（终端隐藏输入或管道至EOF）。MCP协议stdin不能用于凭据，--settoken必须在启动MCP前独立执行。旧归档无此能力，先确认构建来源。
+高级的 `credentials set` 仍保留旧离线新建语义，要求预先配置tokenFile；它不是推荐入门路径。详见 `docs/REMOTE_AGENT_USAGE.md` 第3节。已交付旧归档不会自动获得setup，需本轮新包。
 
 ## 4. 两条命令完成首次测试
 

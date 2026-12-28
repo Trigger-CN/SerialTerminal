@@ -136,9 +136,9 @@ test('credentials set saves without API access and returns no secrets; requires 
   await assert.rejects(run(['--config', config, '--target', 'lab', 'mcp', 'serve', '--stdio', '--token-stdin']), { code: 'INVALID_ARGUMENT' });
 });
 
-test('--settoken persists the explicit target without stdin or network and never echoes it', async t => {
+test('explicit offline credentials set --settoken remains compatible and never echoes it', async t => {
   const dir = directory(t), config = configAt(dir);
-  const args = ['--config', config, '--target', 'lab', '--settoken', TOKEN, '--json'];
+  const args = ['--config', config, '--target', 'lab', 'credentials', 'set', '--settoken', TOKEN, '--json'];
   const result = await childResult(args);
   assert.equal(result.code, 0, result.stderr); assert.equal(JSON.parse(result.stdout).data.saved, true);
   assert(!result.stdout.includes(TOKEN)); assert(!result.stderr.includes(TOKEN)); assert.match(result.stderr, /shell history/);
@@ -153,13 +153,13 @@ test('--settoken persists the explicit target without stdin or network and never
 });
 
 test('--settoken rejects conflicts and malformed arguments without disclosing token values', async t => {
-  const dir = directory(t), config = configAt(dir), base = ['--config', config, '--target', 'lab'];
+  const dir = directory(t), config = configAt(dir), base = ['--config', config, '--target', 'lab', 'credentials', 'set'];
   for (const args of [
     [...base, '--settoken'], [...base, '--settoken', TOKEN, '--settoken', TOKEN],
     [...base, '--settoken=' + TOKEN], [...base, '--settoken', TOKEN, '--token-stdin'],
     [...base, '--settoken', TOKEN, '--help'], [...base, '--settoken', TOKEN, 'check'],
     [...base, '--settoken', TOKEN, 'mcp', 'serve', '--stdio'],
-    [...base, '--settoken', TOKEN + '\n'], ['--config', config, '--settoken', TOKEN]
+    [...base, '--settoken', TOKEN + '\n'], ['--config', config, 'credentials', 'set', '--settoken', TOKEN]
   ]) {
     const result = await childResult(args);
     assert.notEqual(result.code, 0); assert.equal(result.stdout, '');

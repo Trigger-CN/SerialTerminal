@@ -36,7 +36,7 @@ function execute(command, args, directory, env, input) {
 test('standalone bundle is restricted to the client allowlist and boots away from source', t => {
   const directory = temporary(t), file = path.join(directory, 'bundle.cjs');
   const text = bundle(); fs.writeFileSync(file, text);
-  assert.equal(CLIENTS.length, 10);
+  assert.equal(CLIENTS.length, 11);
   for (const name of ['api-server.js', 'serial-session-service.js', 'node_modules/', 'management-service.js']) assert(!text.includes(name), name);
   assert.throws(() => workspacePath(path.resolve(ROOT, '..', 'outside-build')), /inside the workspace/);
   const result = spawnSync(process.execPath, [file, '--help'], { cwd: directory, encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
@@ -71,16 +71,17 @@ if (process.env.ST_EXECUTABLE) test('actual standalone executable works without 
   const api = createApiServer({ history, projectionHistory, logPublications: [{ sessionId, projectionId, policyVersion: 1 }], token, serviceId, groups: ['a'], port: 0 });
   const info = await api.start(); t.after(() => api.stop());
   const config = path.join(directory, 'targets.json');
-  fs.writeFileSync(config, JSON.stringify({ targets: { lab: { endpoint: info.endpoint, expectedServiceId: serviceId, tokenFile: 'lab.credential.json' } } }));
-  const saved = await invoke(['--config', config, '--target', 'lab', '--settoken', token, '--json']);
+  const saved = await invoke(['--settoken', token, '--endpoint', info.endpoint, '--service-id', serviceId, '--json']);
   assert.equal(saved.code, 0, saved.stderr); assert.equal(JSON.parse(saved.stdout).data.saved, true);
   assert(!saved.stdout.includes(token)); assert(!saved.stderr.includes(token));
   const again = await invoke(['--config', config, '--target', 'lab', '--settoken', token]);
-  assert.equal(again.code, 3); assert.match(again.stderr, /CREDENTIAL_FILE_EXISTS/); assert(!again.stderr.includes(token));
+  assert.equal(again.code, 0, again.stderr); assert(!again.stderr.includes(token));
   const invalid = await invoke(['--settoken=' + token]);
   assert.equal(invalid.code, 2); assert(!invalid.stderr.includes(token));
-  const missing = await invoke(['--config', config, 'check']);
-  assert.equal(missing.code, 2); assert.match(missing.stderr, /TARGET_REQUIRED/);
+  const configured = JSON.parse(fs.readFileSync(config, 'utf8'));
+  assert.equal(configured.defaultTarget, 'lab'); assert(!configured.targets.lab.tokenEnv);
+  const defaultCheck = await invoke(['check', '--json']);
+  assert.equal(defaultCheck.code, 0, defaultCheck.stderr);
   const checked = await invoke(['--config', config, '--target', 'lab', 'check', '--session', sessionId, '--json']);
   assert.equal(checked.code, 0, checked.stderr);
   assert.equal(JSON.parse(checked.stdout).data.output.text, '通用串口 bytes\n');

@@ -4,6 +4,8 @@ const http = require('node:http');
 const https = require('node:https');
 const { apiError } = require('./api-contract');
 
+const DISCOVER = Symbol('setup capability discovery');
+
 class ApiClient {
   constructor({ target, endpoint, expectedServiceId, token }) {
     const url = new URL(endpoint);
@@ -13,6 +15,7 @@ class ApiClient {
     this.url = url; this.target = target; this.serviceId = expectedServiceId; this.token = token; this.instanceId = null;
   }
   request(route, { query = {}, signal, timeoutMs = 30000, method = 'GET', body, requestId } = {}) {
+    if (this.serviceId === DISCOVER && (route !== 'capabilities' || method !== 'GET')) return Promise.reject(apiError('INVALID_ARGUMENT', 'Discovery is restricted to capabilities'));
     if (method === 'POST' && (!this.instanceId || !requestId)) return Promise.reject(apiError('INVALID_ARGUMENT', 'Probe capabilities and supply requestId before mutations'));
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const url = new URL(this.url.href);
@@ -35,6 +38,11 @@ class ApiClient {
           try {
             if (response.statusCode >= 300 && response.statusCode < 400) throw apiError('REDIRECT_REJECTED', 'API redirects are not followed');
             const value = JSON.parse(Buffer.concat(parts).toString('utf8'));
+            if (this.serviceId === DISCOVER) {
+              if (!value.ok || response.statusCode !== 200) throw apiError(response.statusCode === 401 ? 'UNAUTHENTICATED' : 'SETUP_PROBE_FAILED', 'Connection or credential verification failed', response.statusCode);
+              if (typeof value.meta?.serviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value.meta.serviceId) || value.data?.serviceId !== value.meta.serviceId) throw apiError('INVALID_RESPONSE', 'Invalid service identity');
+              this.serviceId = value.meta.serviceId;
+            }
             if (value.meta?.serviceId !== this.serviceId) throw apiError('SERVICE_ID_MISMATCH', 'Connected service does not match target');
             if (typeof value.meta?.serverInstanceId !== 'string') throw apiError('INVALID_RESPONSE', 'Missing service instance identity');
             if (this.instanceId && this.instanceId !== value.meta.serverInstanceId) throw apiError('INSTANCE_CHANGED', 'Service restarted; refresh sessions and cursors');
@@ -51,4 +59,8 @@ class ApiClient {
     });
   }
 }
-module.exports = { ApiClient };
+async function discoverService(options, requestOptions) {
+  const result = await new ApiClient({ ...options, expectedServiceId: DISCOVER }).request('capabilities', requestOptions);
+  return { serviceId: result.meta.serviceId, serverInstanceId: result.meta.serverInstanceId };
+}
+module.exports = { ApiClient, discoverService };

@@ -90,7 +90,7 @@ test('portable archive contains only allowlisted clients and works extracted awa
   assert.equal(logs.code, 0, logs.stderr); assert.equal(JSON.parse(logs.stdout).data.events[1].records[0].message, '解码日志');
   const credentialConfig = path.join(extracted, 'file-targets.json');
   fs.writeFileSync(credentialConfig, JSON.stringify({ targets: { lab: { endpoint: info.endpoint, expectedServiceId: 'package-test', tokenFile: 'lab.credential.json' } } }));
-  const saved = spawnSync(process.execPath, [script, '--config', credentialConfig, '--target', 'lab', '--settoken', token, '--json'], {
+  const saved = spawnSync(process.execPath, [script, '--config', credentialConfig, '--target', 'lab', 'credentials', 'set', '--settoken', token, '--json'], {
     cwd: extracted, env: { ...process.env, NODE_PATH: '' }, encoding: 'utf8'
   });
   assert.equal(saved.status, 0, saved.stderr); assert.equal(JSON.parse(saved.stdout).data.saved, true);

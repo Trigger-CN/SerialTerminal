@@ -84,6 +84,9 @@ function saveCredential(file, target, serviceId, token) {
   if (typeof target !== 'string' || !target || typeof serviceId !== 'string' || !serviceId) throw apiError('INVALID_TARGET', 'Credential requires a target and expected service identity');
   const content = JSON.stringify({ version: 1, target, serviceId, token }) + '\n';
   if (Buffer.byteLength(content) > MAX_FILE_BYTES) throw credentialError('CREDENTIAL_FILE_ERROR', 'Credential metadata exceeds the file size limit');
+  writePrivateFile(file, content);
+}
+function writePrivateFile(file, content) {
   let fd;
   try {
     fd = fs.openSync(file, 'wx', 0o600);
@@ -145,4 +148,4 @@ function readToken({ input = process.stdin, prompt = process.stderr, fromStdin =
   });
 }
 
-module.exports = { validateToken, readCredential, saveCredential, readToken };
+module.exports = { validateToken, readCredential, saveCredential, readToken, writePrivateFile };

@@ -15,6 +15,7 @@ const SOURCES = [
   ['src/remote/capture-client.js', 'src/remote/capture-client.js'],
   ['src/remote/target-config.js', 'src/remote/target-config.js'],
   ['src/remote/credentials.js', 'src/remote/credentials.js'],
+  ['src/remote/setup-client.js', 'src/remote/setup-client.js'],
   ['src/remote/mcp-tools.js', 'src/remote/mcp-tools.js'],
   ['src/remote/mcp-server.js', 'src/remote/mcp-server.js'],
   ['cli/targets.example.json', 'targets.example.json'],

@@ -2,8 +2,8 @@
 
 ## 1. 选择正确的平台包
 
-- `serialterminal-st-0.1.2-linux-x64.tar.gz`：Linux x86_64，内含 `st`。
-- `serialterminal-st-0.1.2-win-x64.tar.gz`：Windows 10 x64 及以后版本，内含 `st.exe`。
+- `serialterminal-st-0.1.2-setup.1-linux-x64.tar.gz`：Linux x86_64，内含 `st`。
+- `serialterminal-st-0.1.2-setup.1-win-x64.tar.gz`：Windows 10 x64 及以后版本，内含 `st.exe`。
 
 两者均将 **Node.js v22.24.0** 和当前 CLI/MCP 客户端嵌入一个可执行文件，目标机器**不需要安装 Node.js、npm、Electron、Python 或项目依赖**。这是 Node SEA 单文件应用，不是将 JavaScript 改写成机器码；仍依赖操作系统的标准运行库。Linux 使用 glibc 版官方运行时，要求内核 >=4.18、glibc >=2.28、libstdc++ >=6.0.25（GLIBCXX_3.4.25），不适用于 ARM 或 Alpine/musl。Windows 的凭据文件权限设置/校验使用系统 PowerShell。
 
@@ -16,9 +16,9 @@ B 上的 SerialTerminal 必须保持运行并启用相应 Remote Agent 权限；
 上传平台包和对应 `.sha256`，在自己控制的目录执行：
 
 ```sh
-sha256sum -c serialterminal-st-0.1.2-linux-x64.tar.gz.sha256
-tar -xzf serialterminal-st-0.1.2-linux-x64.tar.gz
-cd serialterminal-st-0.1.2-linux-x64
+sha256sum -c serialterminal-st-0.1.2-setup.1-linux-x64.tar.gz.sha256
+tar -xzf serialterminal-st-0.1.2-setup.1-linux-x64.tar.gz
+cd serialterminal-st-0.1.2-setup.1-linux-x64
 sha256sum -c FILES.sha256
 ./st --help
 ```
@@ -30,54 +30,60 @@ sha256sum -c FILES.sha256
 在 PowerShell 中（校验显示值与 `.sha256` 一致）：
 
 ```powershell
-Get-FileHash .\serialterminal-st-0.1.2-win-x64.tar.gz -Algorithm SHA256
-tar -xzf .\serialterminal-st-0.1.2-win-x64.tar.gz
-Set-Location .\serialterminal-st-0.1.2-win-x64
+Get-FileHash .\serialterminal-st-0.1.2-setup.1-win-x64.tar.gz -Algorithm SHA256
+tar -xzf .\serialterminal-st-0.1.2-setup.1-win-x64.tar.gz
+Set-Location .\serialterminal-st-0.1.2-setup.1-win-x64
 .\st.exe --help
 ```
 
 如果系统安全策略拒绝未签名程序，交由部署者核实来源并处理，不要为测试关闭安全软件或绕过组织策略。
 
-## 4. 配置 target 和保存令牌
+## 4. 首次运行：不用编辑任何 JSON
 
-复制包内 `targets.example.json` 为 `targets.json`。保持 SSH 已映射的回环 endpoint，把 `expectedServiceId` 替换为 B 面板中核对的真实身份。推荐将模板的 `tokenEnv` 替换为 `tokenFile`：
-
-```json
-{
-  "targets": {
-    "lab": {
-      "endpoint": "http://127.0.0.1:17322/api/v1",
-      "expectedServiceId": "REPLACE_WITH_SERVICE_ID_FROM_B",
-      "tokenFile": "lab.credential.json"
-    }
-  }
-}
-```
-
-每个 target 必须恰选一个 `tokenEnv`/`tokenFile`，不能将令牌直接写入 targets.json。`tokenFile` 相对 targets.json 所在目录解析，父目录必须已存在并由自己控制。不要随意更改 serviceId 来消除身份不匹配错误。
-
-Linux 交互终端隐藏输入并持久化：
+SSH 隧道已建立、B API 已启用后，在解压目录直接执行：
 
 ```sh
-./st --config targets.json --target lab credentials set --json
+./st
 ```
 
-Windows 使用 ` .\st.exe` 替代 `./st`，参数完全相同。也保留显式请求的快捷参数：
+或者显式执行 `./st setup`。Windows 对应 `.\st.exe` / `.\st.exe setup`。按提示：
+
+1. API 地址直接回车使用 `http://127.0.0.1:17322/api/v1`；非默认地址才需要填写。
+2. 隐藏输入 B 的 API 令牌，回车。
+3. 核对显示的 serviceId 与 B 面板一致，输入 `y` 确认。
+
+工具验证 API 和令牌后，**自动创建 targets.json、选择首个默认目标 lab、生成当前用户专属的明文凭据文件**，再执行 `./st check --json` 即可。不用复制模板，不用 nano/chmod 凭据，不用理解 tokenEnv/tokenFile。配置默认在当前目录；可用 --config 或 SERIALTERMINAL_CONFIG 指定位置，父目录应由自己控制且已存在。
+
+你原来使用的命令也可以直接运行：
 
 ```sh
-./st --config targets.json --target lab --settoken TOKEN --json
+./st --settoken TOKEN --json
 ```
 
-**`--settoken TOKEN` 的值可能被 Shell 历史或进程列表记录**；程序不回显也无法消除这些外部风险。优先使用隐藏输入。需要管道输入时，用 `credentials set --token-stdin`，提供单行令牌至 EOF；普通 API 命令的 `--token-stdin` 只临时使用、不保存。
+它复用默认或唯一目标的地址及身份；首次连接会询问身份确认。**参数令牌仍可能被 Shell 历史/进程列表记录**，优先选择上面的隐藏输入。不要把真实令牌贴到聊天里。setup与--settoken均先联网验证，不与check/MCP命令混用。
 
-保存只在本地进行、不联网、不修改 target 配置；仅新建、不覆盖。凭据为**明文文件**，创建时先限制当前用户专属权限，读取时检查权限并核对 target/serviceId。权限设置失败拒绝继续，不提权、不降级。轮换时明确选择新文件名；失败创建可能保留空/部分文件，不自动删除或覆盖。不要提交、上传或打包真实凭据。
+非交互脚本首次连接时，显式提供从 B 核对的身份，无需写JSON：
+
+```sh
+./st setup --endpoint http://127.0.0.1:17322/api/v1 --service-id SERVICE_ID_FROM_B --token-stdin --json
+```
+
+stdin提供单行令牌至EOF。--settoken也接受--endpoint/--service-id。已保存的serviceId绝不静默更换，传入新身份冲突时拒绝；要连接另一台B请使用新的--target。多目标且无默认时要求--target，避免猜测。MCP仍要求显式--target。
+
+### 已有配置/旧文件无需手工修复
+
+运行 `./st setup --target lab` 或原来的 `--settoken` 命令即可：工具支持将模板占位身份、tokenEnv、误填的tokenEnv/tokenFile及内联token迁移到正确文件引用；首次身份仍需核对，语法损坏的JSON不会被覆盖。只更新所选target，其他target不变。已有配置生成受限备份，再原子启用新配置；凭据使用工具生成的新文件名，旧的空文件、旧凭据不覆盖、不自动删除。连接/身份/输入验证失败不改配置；并发修改配置会被检测并拒绝激活。
+
+凭据为受限权限**明文**，不是加密保险库。失败写入可能留下未激活的受限新文件，程序不擅自删除。权限无法限制时拒绝保存，不降级、不提权。不要上传配置备份或真实凭据。轮换时重新setup即可，不用手改文件名；完成后重启已有MCP进程。
+
+高级兼容：显式 `credentials set`（也可带--settoken）仍是原来的**离线、已配置tokenFile、新建不覆盖**接口；只用于需要手动控制文件的调用者，日常请用setup。旧版本归档仍有旧行为，必须换用本次新包。
 
 ## 5. CLI 检查和读取
 
 隧道已建立且 B API 启用后：
 
 ```sh
-./st --config targets.json --target lab check --json
+./st check --json
 ./st --config targets.json --target lab check --session SESSION_ID --json
 ./st --config targets.json --target lab output follow --session SESSION_ID --start now --view text --encoding utf8 --format ndjson
 ```
@@ -94,7 +100,7 @@ SESSION_ID 从上一条结果中明确选择，不固定为 COM8 或任何设备
 {
   "mcpServers": {
     "serial-lab": {
-      "command": "/absolute/path/serialterminal-st-0.1.2-linux-x64/st",
+      "command": "/absolute/path/serialterminal-st-0.1.2-setup.1-linux-x64/st",
       "args": ["--config", "/absolute/path/targets.json", "--target", "lab", "mcp", "serve", "--stdio"]
     }
   }

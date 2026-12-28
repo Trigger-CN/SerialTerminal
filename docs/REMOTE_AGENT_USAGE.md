@@ -45,6 +45,12 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 
 无需Node环境时优先选择[st独立可执行平台包](REMOTE_AGENT_STANDALONE.md)，上传解压后直接执行 `./st` 或 `.\st.exe`；SSH/B仍独立配置。维护者用 `scripts/package-st.js` 构建，运行者不需要Node。原 `node scripts/package-cli.js` / `npm run dist:cli` 继续生成 `dist/cli/serialterminal-cli-版本.tar.gz` 源码包：包内含启动器、模板、CLI/MCP客户端、文档及校验，需服务器Node>=22.12，未捆绑运行时。源码入口为 `cli/st.js`，只依赖纯Node客户端模块，A不需Electron/串口原生依赖/Python；check仅GET，session必须显式选择。
 
+### 推荐：由工具初始化，不手改文件
+
+在AI端终端执行 `node cli/st.js setup`，独立版直接 `./st`：默认回环17322、隐藏输入令牌、首次核对B身份后自动生成配置/私密凭据并登记默认lab；随后 `./st check --json`。独立 `--settoken TOKEN` 也走此流程，参数仍有历史/进程泄露风险。非交互首次用 `setup --endpoint URL --service-id ID --token-stdin`；--service-id来自B而非自动信任。旧身份不静默更换。
+
+配置缺失/模板tokenEnv/混填引用由setup处理，已有配置受限备份后原子切换，仅更新选定目标；自动随机新凭据名，不覆盖旧凭据。再次setup即轮换，不用手改文件名。失败联网/确认不激活配置；并发修改时拒绝。默认配置为当前目录targets.json，--config/环境变量优先。MCP仍显式--target且不提示。下文JSON及credentials set是**高级手工/离线兼容参考**，不是入门必需步骤。
+
 在 A 的显式路径建立 targets.json，serviceId 从对应 B 的本地面板核对：
 
 ```json
@@ -91,13 +97,13 @@ node cli/st.js --config targets.json --target lab check --json
 
 `credentials set` 要求显式--target，不能只依赖defaultTarget。保存前stderr提示**未加密明文**；stdout只返回target/saved/encrypted，不含令牌或路径。目标文件的父目录应已存在且由自己控制；先独占创建空文件，限制权限后才写入。POSIX要求当前用户所有、无group/other权限（创建0600）；Windows使用系统自带PowerShell设置/验证当前用户专属受保护ACL，失败即拒绝，不降级或请求管理员权限。读取时也检查；符号链接/多硬链接拒绝。管理员/root仍可能访问，文件权限不等于加密。
 
-也可按参数直接设置，不需要输入提示或credentials set子命令：
+独立快捷参数现走在线setup：
 
 ```sh
 node cli/st.js --config targets.json --target lab --settoken TOKEN --json
 ```
 
-TOKEN替换为令牌。该入口与credentials set使用相同文件/权限/不覆盖规则，要求显式--target和tokenFile配置；只保存、不联网，不是本次请求的临时令牌。也可写成 `credentials set --settoken TOKEN`。不能与其他命令、--token-stdin或--help混用，选项和值用空格分隔。**直接参数可能出现在Shell历史和系统进程列表中**；程序会警告但不会回显令牌，无法替你消除系统级暴露，优先选隐藏输入或管道。
+它不再要求预先有tokenFile：验证API/身份后自动初始化或迁移，旧配置备份、旧凭据保留并新建随机文件。显式 `credentials set --settoken TOKEN` 则仍保留离线新建不覆盖语义。不能与API/MCP命令、--token-stdin或--help混用，值用空格分隔。参数值可能出现在Shell历史/进程列表，优先用setup隐藏输入。
 
 文件格式如下，可由AI端按同一格式写入受限文件；占位值不能用于真实认证：
 
@@ -123,9 +129,9 @@ node cli/st.js --config targets.json --target lab check --token-stdin --json
 
 目标仍须有合法的tokenEnv/tokenFile二选一引用。mcp serve和targets list拒绝--token-stdin；--settoken只用于独立保存，不能和MCP/API命令同用。MCP的stdin/stdout只用于协议。除自行选择--settoken的参数风险外，应避免令牌进入URL、Shell历史、回复、Git或包；凭据文件不要放可分享配置/同步目录，建议使用被本仓库忽略的 `*.credential.json` 命名（Git忽略不提供访问控制）。
 
-每次显式 `--target`，或由人添加 `"defaultTarget": "lab-a"`。未选择且无默认值返回 TARGET_REQUIRED。不会自动选唯一目标、最近目标或其他可达服务。
+普通命令使用显式 `--target` 或配置的defaultTarget。setup只在配置最终仅一个target且尚无默认时设置defaultTarget；多目标不猜测，也不改变既有默认。MCP始终要求显式target。
 
-首次配置和后续修改目前手动编辑文件；targets list/inspect 只读，不自动信任或登记服务。当前只支持配置文件目标，不支持临时 --endpoint、自动发现或 target 增删命令。
+首次连接由setup或独立--settoken完成。--endpoint/--service-id只在初始化入口接受，不是普通API命令的临时绕过参数；targets list/inspect仍只读。仅首次无钉住身份时允许capabilities GET发现，显示并核对后才保存，不自动信任陌生服务。
 
 ## 4. CLI 命令
 

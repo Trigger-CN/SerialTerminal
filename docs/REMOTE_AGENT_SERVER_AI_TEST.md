@@ -86,16 +86,11 @@ export SERIALTERMINAL_LAB_TOKEN
 node cli/st.js --config targets.json --target lab check --json
 ```
 
-推荐持久化方式：在上面target里用 `"tokenFile":"lab.credential.json"` **替换** tokenEnv（不能两者都有），然后在AI端终端执行，隐藏输入后回车：
+新包推荐直接 `node cli/st.js setup`（独立版 `./st`）：不复制/编辑JSON，地址回车用默认17322，隐藏输入令牌，核对B serviceId后确认。自动验证并保存配置/私密凭据。随后 `./st check --json`，MCP仍按显式target启动。上面的环境变量/JSON是高级兼容参考，不是必做步骤。
 
-```sh
-node cli/st.js --config targets.json --target lab credentials set --json
-node cli/st.js --config targets.json --target lab check --json
-```
+也可使用 `./st --settoken TOKEN --json`，已有模板/环境变量引用自动迁移、旧空文件绕开、新凭据名自动生成，旧配置备份、旧凭据和其他target保留；不与check/MCP混用。非交互首次用 `setup --endpoint URL --service-id ID --token-stdin`，身份取自B，不自动信任。参数令牌可能暴露于进程列表/历史，优先隐藏输入。
 
-路径相对targets.json目录，不依赖AI工作目录。set只新建，不覆盖、不联网；文件为未加密明文，先限制为当前用户权限，CLI/MCP均校验。之后MCP可直接读取文件，无需继承环境变量。仅本次可对普通CLI加--token-stdin；管道交接须显式该标志且读至EOF，MCP拒绝。详细格式、Windows ACL/POSIX权限与轮换见[使用说明第3节](REMOTE_AGENT_USAGE.md#3-a配置多个目标)，不要在回复/日志/Git中暴露真实值。
-
-需要参数直接设置时可独立执行 `node cli/st.js --config targets.json --target lab --settoken TOKEN --json`，仍需tokenFile且不覆盖；不能与check/MCP命令混用。此方式不回显但会把TOKEN放入系统进程参数，可能留在Shell历史，隐藏输入/管道更安全；此前旧包不支持。
+显式 `credentials set` 仍是离线、已配置tokenFile、新建不覆盖接口；setup是日常初始化/轮换入口。凭据为受限权限明文，CLI/MCP读取均核验。旧包不含新流程，必须更换本轮新包；详见[独立版说明](REMOTE_AGENT_STANDALONE.md)。
 
 预期 `ok:true`、serviceId 与 B 一致；`meta.serverInstanceId` 是当前 API 实例，不是持久 serviceId。`data.capabilities.features.manage=true` 才表示 B 已提供并批准管理；`features.logs=true` 才表示有获准发布的投影。`features.mcp=false` 只表示 B 没有远程 HTTP MCP，不妨碍 A 的本地 stdio MCP。
 

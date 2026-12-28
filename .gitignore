@@ -9,3 +9,5 @@ thumbs.db
 release-mirror/
 .me-gateway/
 *.credential.json
+targets.json.backup-*
+targets.json.pending-*
