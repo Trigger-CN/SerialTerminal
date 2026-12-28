@@ -112,7 +112,7 @@ function createLogCodecPanel({ document, ipcRenderer, tr, getGroup, getDisplay, 
     byId('log-codec-enabled').checked = config.enabled;
     byId('log-codec-firmware').hidden = !isPigweed;
     if (document.activeElement !== byId('log-codec-firmware-path')) {
-      byId('log-codec-firmware-path').value = config.resourceBindings.firmware?.path || '';
+      byId('log-codec-firmware-path').value = config.resourceBindings?.firmware?.path || '';
     }
     summary.textContent = `${config.codecId === 'plain' ? label('plain') : config.codecId}${!config.enabled ? ` · ${label('disabled')}` : state ? ` · ${state.state}` : ''}`;
     summary.title = state?.error || state?.warning || '';
