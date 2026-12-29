@@ -1064,6 +1064,21 @@ test('send mode and CRLF controls belong to the bottom input', () => {
   assert.match(styles, /@media \(max-width: 760px\)[\s\S]*#main-send-input \{ flex-basis: calc\(100% - 46px\); \}/);
 });
 
+test('bottom send input starts at a compact single-line height and retains automatic growth', () => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const renderer = fs.readFileSync(path.join(root, 'renderer.js'), 'utf8');
+  const styles = fs.readFileSync(path.join(root, 'style.css'), 'utf8');
+
+  assert.match(html, /<textarea\b[^>]*id="main-send-input"[^>]*rows="1"/);
+  assert.match(styles, /#main-send-input\s*\{[^}]*min-height:\s*32px;[^}]*max-height:\s*96px;[^}]*overflow-y:\s*auto;/s);
+  assert.match(styles, /\.main-input-icon-toggle\s*\{[^}]*height:\s*30px;/s);
+  for (const selector of ['.main-input-history-btn', '#main-send-btn', '#main-add-quick-send-btn']) {
+    const rule = styles.slice(styles.indexOf(`${selector} {`)).split('}')[0];
+    assert.match(rule, /\bheight:\s*32px;/);
+  }
+  assert.match(renderer, /function updateMainInputHeight\(\)\s*\{[^}]*mainSendInput\.style\.height = 'auto';[^}]*mainSendInput\.scrollHeight/s);
+});
+
 test('shell terminals preserve xterm keyboard, paste, and mouse input handling', () => {
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
   const renderer = fs.readFileSync(path.join(root, 'renderer.js'), 'utf8');

@@ -3028,7 +3028,7 @@ html.custom-titlebar .window-titlebar {
 #main-send-input {
     flex: 1;
     min-width: 0;
-    min-height: 40px;
+    min-height: 32px;
     max-height: 96px;
     resize: none;
     overflow-y: auto;
@@ -3048,7 +3048,7 @@ html.custom-titlebar .window-titlebar {
 .main-input-icon-toggle {
     width: 40px;
     min-width: 40px;
-    height: 40px;
+    height: 30px; /* 含上下边框后为32px，与输入框对齐 */
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -3126,7 +3126,7 @@ html.custom-titlebar .window-titlebar {
 .main-input-history-btn {
     flex-shrink: 0;
     width: 34px;
-    height: 40px;
+    height: 32px;
     padding: 0;
     font-size: 16px;
     display: inline-flex;
@@ -3206,7 +3206,7 @@ html.custom-titlebar .window-titlebar {
 #main-send-btn {
     flex-shrink: 0;
     min-width: 72px;
-    height: 40px;
+    height: 32px;
     font-size: 14px;
     padding: 0 16px;
 }
@@ -3214,7 +3214,7 @@ html.custom-titlebar .window-titlebar {
 #main-add-quick-send-btn {
     flex-shrink: 0;
     min-width: 68px;
-    height: 40px;
+    height: 32px;
     font-size: 13px;
     padding: 0 12px;
 }
