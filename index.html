@@ -522,6 +522,7 @@
         <section class="app-dialog quick-send-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="quick-send-group-delete-title" aria-describedby="quick-send-group-delete-message">
             <header class="app-dialog-header">
                 <h2 id="quick-send-group-delete-title" data-i18n="main.deleteQuickSendGroup">Delete Group</h2>
+                <button type="button" class="app-dialog-close" aria-label="Close" data-i18n-aria-label="main.close" data-i18n-title="main.close"></button>
             </header>
             <div class="app-dialog-body">
                 <p id="quick-send-group-delete-message"></p>
@@ -738,7 +739,7 @@
         <section class="app-dialog log-codec-dialog" role="dialog" aria-modal="true" aria-labelledby="log-codec-title">
             <header class="app-dialog-header">
                 <h2 id="log-codec-title" data-i18n="codec.title">Log decoder</h2>
-                <button id="log-codec-close" type="button" data-i18n="main.close">Close</button>
+                <button id="log-codec-close" class="app-dialog-close" type="button" aria-label="Close" data-i18n-aria-label="main.close" data-i18n-title="main.close"></button>
             </header>
             <div class="app-dialog-body">
                 <p class="log-codec-note" data-i18n="codec.scope">Receive only. HEX, raw recording, charts and send triggers keep using the original bytes.</p>
@@ -761,6 +762,23 @@
                 <p id="log-codec-status" role="status" aria-live="polite"></p>
                 <textarea id="log-codec-preview" readonly spellcheck="false" aria-label="Decoded log preview" data-i18n-aria-label="codec.preview"></textarea>
             </div>
+        </section>
+    </div>
+    <div id="update-prompt-dialog" class="app-dialog-overlay hidden" role="presentation">
+        <section class="app-dialog update-prompt-dialog" role="dialog" aria-modal="true" aria-labelledby="update-prompt-title" aria-describedby="update-prompt-message">
+            <header class="app-dialog-header">
+                <h2 id="update-prompt-title"></h2>
+                <button class="app-dialog-close" type="button" aria-label="Close" data-i18n-aria-label="main.close" data-i18n-title="main.close"></button>
+            </header>
+            <div class="app-dialog-body">
+                <strong id="update-prompt-message"></strong>
+                <p id="update-prompt-detail" class="update-prompt-detail"></p>
+            </div>
+            <footer class="app-dialog-actions">
+                <button id="update-prompt-skip" type="button" class="secondary"></button>
+                <button id="update-prompt-later" type="button" class="secondary"></button>
+                <button id="update-prompt-now" type="button"></button>
+            </footer>
         </section>
     </div>
     

@@ -4,10 +4,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createLogCodecPanel } = require('../src/log-codecs/panel');
 const { normalizeReceiveCodec, PIGWEED_CODEC_ID } = require('../src/log-codecs/config');
+const { createDialogDocument } = require('./app-dialog-fixture');
 
 function fixture() {
-  class Element {
-    constructor() { this.value = ''; this.textContent = ''; this.hidden = false; this.events = new Map(); }
+  const dom = createDialogDocument(), modalNodes = dom.dialog();
+  class Element extends dom.Element {
+    constructor() { super(); this.value = ''; this.textContent = ''; this.querySelector = () => modalNodes.panel; this.querySelectorAll = () => []; }
     addEventListener(name, callback) { this.events.set(name, callback); }
   }
   const nodes = new Map(), handlers = new Map(), calls = [];
@@ -18,7 +20,9 @@ function fixture() {
     ['pigweed', { id: 'pigweed', receiveCodec: { codecId: PIGWEED_CODEC_ID, resourceBindings: { firmware: { path: '/synthetic/firmware.elf', format: 'elf' } } } }],
     ['custom', { id: 'custom', receiveCodec: { codecId: 'synthetic.custom' } }]
   ]);
-  const document = { activeElement: null, getElementById: byId, addEventListener() {} };
+  const document = dom.document;
+  document.getElementById = byId;
+  document.addEventListener = () => {};
   const panel = createLogCodecPanel({ document, tr: key => key, getGroup: id => groups.get(id), getDisplay: () => ({ receiveEncoding: 'utf8' }),
     ipcRenderer: {
       on: (name, callback) => handlers.set(name, callback),

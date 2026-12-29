@@ -65,6 +65,7 @@ function makeElement(id = '') {
     querySelector: () => makeElement(),
     querySelectorAll: () => [],
     closest: () => null,
+    matches: () => false,
     focus() {},
     blur() {},
     scrollTo() {},

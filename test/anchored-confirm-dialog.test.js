@@ -7,7 +7,7 @@ function fixture(rect = { left: 700, right: 820, top: 50, bottom: 86, width: 120
     let document;
     class Element {
         constructor() {
-            this.events = new Map(); this.style = {}; this.textContent = ''; this.isConnected = true;
+            this.events = new Map(); this.style = {}; this.textContent = ''; this.isConnected = true; this.tabIndex = 0;
             this.classes = new Set(['hidden']);
             this.classList = { add: name => this.classes.add(name), remove: name => this.classes.delete(name), contains: name => this.classes.has(name) };
         }
@@ -15,10 +15,14 @@ function fixture(rect = { left: 700, right: 820, top: 50, bottom: 86, width: 120
         removeEventListener(name, callback) { this.events.get(name)?.delete(callback); }
         fire(name, props = {}) {
             const event = { target: this, preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }, ...props };
-            for (const callback of [...(this.events.get(name) || [])]) callback(event);
+            for (const callback of [...(this.events.get(name) || [])]) { callback(event); if (event.stopped) break; }
             return event;
         }
         focus() { document.activeElement = this; document.fire('focusin', { target: this }); }
+        matches() { return false; }
+        setAttribute() {}
+        getClientRects() { return [{}]; }
+        closest() { return null; }
         getBoundingClientRect() { return this.rect; }
     }
     document = new Element();
@@ -30,6 +34,8 @@ function fixture(rect = { left: 700, right: 820, top: 50, bottom: 86, width: 120
     const nodes = { '.app-dialog': dialog, h2: title, '#tab-close-dialog-message': message, '#tab-close-dialog-detail': detail,
         '#tab-close-dialog-cancel': cancel, '#tab-close-dialog-confirm': confirm, '.app-dialog-close': dismiss };
     overlay.querySelector = selector => nodes[selector];
+    overlay.querySelectorAll = () => [dismiss];
+    dialog.querySelectorAll = () => [dismiss, cancel, confirm];
     document.activeElement = previous;
     const controller = createAnchoredConfirmDialog({ document, window, overlay });
     const show = (options = {}) => controller.show({ anchor, title: 'Close Tab', message: 'Close <Shell>?', detail: 'Session ends', cancelLabel: 'Cancel', confirmLabel: 'Close', ...options });
@@ -130,4 +136,20 @@ test('detaching a pending target cancels rather than confirming another tab', as
     const f = fixture(), pending = f.show();
     f.anchor.isConnected = false; f.document.fire('scroll');
     assert.equal(await pending, false); assertClean(f);
+});
+
+test('a newer shared dialog receives Escape before the underlying confirmation', async () => {
+    const { createAppDialog } = require('../src/common/app-dialog');
+    const f = fixture(), pending = f.show();
+    const root = Object.create(Object.getPrototypeOf(f.overlay));
+    Object.assign(root, { events: new Map(), style: {}, classList: { add() {}, remove() {} } });
+    const input = Object.create(Object.getPrototypeOf(f.cancel));
+    const panel = { setAttribute() {}, contains: node => node === input, querySelectorAll: () => [input] };
+    root.querySelector = () => panel; root.querySelectorAll = () => [];
+    const newer = createAppDialog({ root, document: f.document }); newer.show({ focus: input });
+    f.document.fire('keydown', { key: 'Escape' });
+    assert.equal(newer.isOpen, false); assert.equal(f.overlay.classList.contains('hidden'), false);
+    assert.equal(f.document.activeElement, f.cancel);
+    f.document.fire('keydown', { key: 'Escape' }); assert.equal(await pending, false);
+    assertClean(f);
 });

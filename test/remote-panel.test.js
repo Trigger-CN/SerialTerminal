@@ -6,28 +6,30 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../src/remote/panel.js'), 'utf8');
+const { createDialogDocument } = require('./app-dialog-fixture');
 
-function fixture(initial = {}) {
+function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-only', serviceId: 'synthetic-service' })) {
   let form, timer, cleared = 0, confirmed = true;
+  const dom = createDialogDocument();
   const elements = new Map(), calls = [];
-  class Element {
-    constructor(tag) { this.tag = tag; this.children = []; this.events = new Map(); this.value = ''; this.hidden = false; this.disabled = false; this.checked = false; this.classes = new Set(); this.classList = { toggle: (name, value) => value ? this.classes.add(name) : this.classes.delete(name) }; }
+  class Element extends dom.Element {
+    constructor(tag) { super(); this.tag = tag; this.children = []; this.value = ''; this.checked = false; this.classList.toggle = (name, value) => value ? this.classes.add(name) : this.classes.delete(name); }
     append(...children) { this.children.push(...children); }
     replaceChildren() { this.children = []; this.textContent = ''; }
-    addEventListener(name, callback) { if (!this.events.has(name)) this.events.set(name, []); this.events.get(name).push(callback); }
-    showModal() { this.open = true; }
-    close() { this.open = false; for (const callback of this.events.get('close') || []) callback(); }
+    addEventListener(name, callback) { super.addEventListener(name, callback); }
+    contains() { return true; }
     querySelector(selector) { return elements.get(selector); }
     querySelectorAll(selector) {
+      if (selector === '.app-dialog-close') return [elements.get('.remote-dismiss')];
+      if (selector.startsWith('button,')) return [elements.get('.remote-dismiss'), elements.get('.remote-close')];
       const container = elements.get(selector.split(' ')[0]);
       return container.children.flatMap(label => label.children).filter(input => input.tag === 'input' && input.checked);
     }
     set innerHTML(html) {
       this.html = html;
-      for (const [, tag, attributes] of html.matchAll(/<(button|dialog|input|textarea|div|p|pre|span)\b([^>]*)>/g)) {
+      for (const [, tag, attributes] of html.matchAll(/<(button|section|input|textarea|div|p|pre|span)\b([^>]*)>/g)) {
         const element = new Element(tag), classes = /class="([^"]*)"/.exec(attributes)?.[1]?.split(' ') || [];
         for (const name of classes) elements.set('.' + name, element);
-        if (tag === 'dialog') elements.set('dialog', element);
         element.value = /value="([^"]*)"/.exec(attributes)?.[1] || '';
         element.hidden = /\bhidden\b/.test(attributes);
       }
@@ -40,31 +42,33 @@ function fixture(initial = {}) {
     if (channel === 'remote-api-status') return state;
     if (channel === 'remote-api-start') { state = { ...state, ...options, authorizedGroups: options.groups, groups: state.groups, enabled: true, endpoint: 'http://127.0.0.1:17321/api/v1', serviceId: 'synthetic-service', serverInstanceId: 'synthetic-instance' }; return; }
     if (channel === 'remote-api-stop') { state = { ...state, enabled: false }; return; }
-    if (channel === 'remote-api-token') return { token: 'synthetic-token-only', serviceId: 'synthetic-service' };
+    if (channel === 'remote-api-token') return tokenResponse();
     if (channel === 'serial-control-local') state.sessions[0].control = { mode: 'local', automationPaused: true };
     if (channel === 'serial-control-resume') state.sessions[0].control.automationPaused = false;
   } };
-  const context = { module: { exports: {} }, URL, Date,
-    document: { createElement: tag => new Element(tag), createTextNode: text => ({ textContent: text }) },
+  dom.document.createElement = tag => new Element(tag);
+  dom.document.createTextNode = text => ({ textContent: text });
+  const context = { module: { exports: {} }, URL, Date, require: name => { assert.equal(name, '../common/app-dialog'); return require('../src/common/app-dialog'); },
+    document: dom.document,
     window: { confirm: () => confirmed }, setInterval: callback => { timer = callback; return 1; }, clearInterval: () => { cleared++; }
   };
   vm.runInNewContext(source, context);
   context.module.exports.mountRemotePanel({ append: element => { form = element; } }, ipc);
   return { get, calls, html: () => form.html, open: () => get('.remote-open').onclick(),
-    inputs: selector => get(selector).children.map(label => label.children[0]), tick: () => timer(),
+    inputs: selector => get(selector).children.map(label => label.children[0]), tick: () => timer(), escape: () => dom.document.fire('keydown', { key: 'Escape' }),
     setConfirm: value => { confirmed = value; }, cleared: () => cleared };
 }
 
-test('Remote settings reuse chart dialog/form rules and keep native modal hidden until opened', async () => {
+test('Remote settings use the shared dialog/form and stay hidden until opened', async () => {
   const f = fixture();
-  assert.match(f.html(), /<dialog class="app-dialog app-settings-dialog remote-dialog" aria-labelledby=/);
+  assert.match(f.html(), /<section class="app-dialog app-settings-dialog remote-dialog" role="dialog"/);
   for (const name of ['app-dialog-header', 'app-dialog-body', 'app-dialog-actions', 'app-settings-section', 'app-settings-grid']) assert(f.html().includes(name));
   const css = fs.readFileSync(path.join(__dirname, '../style.css'), 'utf8').replace(/\r\n/g, '\n');
   for (const part of ['dialog', 'body', 'section', 'section-heading', 'grid']) assert(css.includes(`.app-settings-${part},\n.chart-settings-${part}`));
   assert.match(css, /\.remote-open\s*\{\s*width:\s*100%;\s*\}/);
-  assert.match(css, /\.remote-dialog:not\(\[open\]\)\s*\{ display: none; \}/);
+  assert.match(f.html(), /app-dialog-overlay remote-overlay hidden/);
   assert.match(css, /@media \(max-width: 680px\)[\s\S]*\.app-settings-grid, \.remote-permissions \{ grid-template-columns: 1fr;/);
-  await f.open(); assert.equal(f.get('dialog').open, true);
+  await f.open(); assert.equal(f.get('.remote-overlay').hidden, false);
   assert.equal(f.calls.filter(([name]) => name !== 'remote-api-status').length, 0);
   assert.equal(f.inputs('.remote-groups')[0].checked, false);
   assert.equal(f.inputs('.remote-groups')[0].disabled, false);
@@ -89,11 +93,11 @@ test('Remote settings preserve explicit permissions and publication payload with
   assert.equal(f.get('.remote-enable').disabled, false); assert.equal(f.get('.remote-rotate').disabled, false);
 });
 
-for (const close of ['.remote-close', '.remote-dismiss', 'native']) test(`Remote ${close} clears displayed token and stops polling without disabling API`, async () => {
+for (const close of ['.remote-close', '.remote-dismiss', 'escape']) test(`Remote ${close} clears displayed token and stops polling without disabling API`, async () => {
   const f = fixture(); await f.open(); await f.get('.remote-token').onclick();
   assert.equal(f.get('.remote-secret').value, 'synthetic-token-only'); assert.equal(f.get('.remote-secret').hidden, false);
   const before = f.cleared();
-  if (close === 'native') f.get('dialog').close(); else f.get(close).onclick();
+  if (close === 'escape') f.escape(); else if (close === '.remote-dismiss') f.get(close).fire('click'); else f.get(close).onclick();
   assert.equal(f.get('.remote-secret').value, ''); assert.equal(f.get('.remote-secret').hidden, true);
   assert.equal(f.cleared(), before + 1); assert(!f.calls.some(([name]) => name === 'remote-api-stop'));
 });
@@ -112,4 +116,17 @@ test('Remote session actions remain explicit and rotation still requires confirm
   f.setConfirm(false); await f.get('.remote-rotate').onclick(); assert(!f.calls.some(([name]) => name === 'remote-api-rotate-token'));
   await f.get('.remote-token').onclick(); f.setConfirm(true); await f.get('.remote-rotate').onclick();
   assert(f.calls.some(([name]) => name === 'remote-api-rotate-token')); assert.equal(f.get('.remote-secret').value, '');
+});
+
+test('Remote ignores a token response arriving after close, even after reopening', async () => {
+  let resolveToken;
+  const f = fixture({}, () => new Promise(resolve => { resolveToken = resolve; }));
+  await f.open();
+  const pending = f.get('.remote-token').onclick();
+  f.get('.remote-close').onclick(); await f.open();
+  resolveToken({ token: 'synthetic-late-token', serviceId: 'synthetic-service' });
+  await pending;
+  assert.equal(f.get('.remote-secret').value, '');
+  assert.equal(f.get('.remote-secret').hidden, true);
+  assert(!f.calls.some(([name]) => name === 'remote-api-stop'));
 });

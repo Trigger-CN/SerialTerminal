@@ -1,5 +1,7 @@
 'use strict';
 
+const { createAppDialog } = require('./app-dialog');
+
 function createAnchoredConfirmDialog({ document, window, overlay }) {
     const dialog = overlay.querySelector('.app-dialog');
     const title = overlay.querySelector('h2');
@@ -9,14 +11,14 @@ function createAnchoredConfirmDialog({ document, window, overlay }) {
     const confirm = overlay.querySelector('#tab-close-dialog-confirm');
     const dismiss = overlay.querySelector('.app-dialog-close');
     let pending = null;
+    const modal = createAppDialog({ root: overlay, document, onClose: () => finish(false), restoreOnHide: false, initialFocus: cancel });
 
     function finish(approved) {
         if (!pending) return;
         const request = pending;
         pending = null;
-        overlay.classList.add('hidden');
+        modal.hide();
         document.removeEventListener('keydown', onKeyDown, true);
-        document.removeEventListener('focusin', onFocusIn, true);
         document.removeEventListener('scroll', position, true);
         window.removeEventListener('resize', position);
         window.removeEventListener('beforeunload', onUnload);
@@ -48,12 +50,9 @@ function createAnchoredConfirmDialog({ document, window, overlay }) {
         dialog.style.top = `${Math.max(margin, Math.min(top, viewportHeight - height - margin))}px`;
     }
 
-    function onFocusIn(event) {
-        if (pending && !dialog.contains(event.target)) cancel.focus({ preventScroll: true });
-    }
 
     function onKeyDown(event) {
-        if (!pending) return;
+        if (!pending || !modal.isTop) return;
         event.stopImmediatePropagation();
         if (event.key === 'Escape') {
             event.preventDefault();
@@ -71,7 +70,6 @@ function createAnchoredConfirmDialog({ document, window, overlay }) {
 
     function onUnload() { finish(false); }
     cancel.addEventListener('click', () => finish(false));
-    dismiss.addEventListener('click', () => finish(false));
     confirm.addEventListener('click', () => finish(true));
     overlay.addEventListener('click', event => { if (event.target === overlay) finish(false); });
 
@@ -85,11 +83,10 @@ function createAnchoredConfirmDialog({ document, window, overlay }) {
             confirm.textContent = options.confirmLabel;
             return new Promise(resolve => {
                 pending = { resolve, anchor: options.anchor, previousFocus: document.activeElement };
-                overlay.classList.remove('hidden');
+                modal.show({ focus: cancel });
                 position();
                 if (!pending) return;
                 document.addEventListener('keydown', onKeyDown, true);
-                document.addEventListener('focusin', onFocusIn, true);
                 document.addEventListener('scroll', position, true);
                 window.addEventListener('resize', position);
                 window.addEventListener('beforeunload', onUnload);

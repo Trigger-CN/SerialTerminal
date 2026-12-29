@@ -2,6 +2,7 @@ const { ipcRenderer, shell } = require('electron');
 const { randomUUID } = require('crypto');
 const { t, getLanguage } = require('./src/common/i18n');
 const { normalizeFontWeight, normalizeIntegerSetting } = require('./src/common/config-values');
+const { createAppDialog } = require('./src/common/app-dialog');
 
 const createMaterialIcon = (name, className = 'material-icon') => window.MaterialIcons.createIcon(name, className);
 
@@ -1002,6 +1003,7 @@ elements.languageSelect?.addEventListener('change', () => {
 // ---------------------------------------------------------------------------
 
 const releaseHistoryModal = document.getElementById('release-history-modal');
+const releaseHistoryDialog = createAppDialog({ root: releaseHistoryModal, document, onClose: closeReleaseHistory, closeOnBackdrop: true });
 const releaseHistoryList = document.getElementById('release-history-list');
 const releaseHistoryStatus = document.getElementById('release-history-status');
 const releaseHistoryButton = document.getElementById('release-history-btn');
@@ -1115,7 +1117,7 @@ async function confirmAndDownloadRelease(item) {
     });
     if (response !== 0) return;
 
-    if (releaseHistoryModal) releaseHistoryModal.hidden = true;
+    closeReleaseHistory();
     resetReleaseDownloadProgress();
     setReleaseDownloadBusy(true);
     if (releaseDownloadLabel) {
@@ -1178,25 +1180,17 @@ async function loadReleaseHistory({ force = false } = {}) {
 
 function openReleaseHistory() {
     if (!releaseHistoryModal) return;
-    releaseHistoryModal.hidden = false;
+    releaseHistoryDialog.show();
     loadReleaseHistory();
 }
 
 function closeReleaseHistory() {
     if (!releaseHistoryModal) return;
-    releaseHistoryModal.hidden = true;
+    releaseHistoryDialog.hide();
 }
 
 releaseHistoryButton?.addEventListener('click', openReleaseHistory);
 document.getElementById('release-history-close')?.addEventListener('click', closeReleaseHistory);
-releaseHistoryModal?.querySelectorAll('[data-release-modal-close]').forEach(el => {
-    el.addEventListener('click', closeReleaseHistory);
-});
-document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && releaseHistoryModal && !releaseHistoryModal.hidden) {
-        closeReleaseHistory();
-    }
-});
 
 releaseDownloadCancel?.addEventListener('click', () => {
     ipcRenderer.invoke('cancel-release-version-download');

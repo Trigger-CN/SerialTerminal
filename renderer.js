@@ -30,6 +30,13 @@ const { CodecTextOutput } = require('./src/log-codecs/output');
 const { createLogCodecPanel } = require('./src/log-codecs/panel');
 const { t, getLanguage } = require('./src/common/i18n');
 const { createAnchoredConfirmDialog } = require('./src/common/anchored-confirm-dialog');
+const { createAppDialog, hasOpenAppDialog } = require('./src/common/app-dialog');
+const appDialogs = new Map();
+function showAppDialog(root, onClose, options = {}) {
+    if (!appDialogs.has(root)) appDialogs.set(root, createAppDialog({ root, document, onClose, ...options }));
+    appDialogs.get(root).show();
+}
+function hideAppDialog(root, options) { appDialogs.get(root)?.hide(options); }
 const { normalizeIntegerSetting } = require('./src/common/config-values');
 const { isStandardBaudRate, normalizeBaudRate, normalizeCustomBaudRates } = require('./src/serial/baud-rates');
 const { createWorkspaceManager, normalizeWorkspaceLayoutShape } = require('./src/workspace/workspace-manager');
@@ -542,7 +549,6 @@ const shellQuickCommandEmpty = document.getElementById('shell-quick-command-empt
 const shellQuickCommandAddBtn = document.getElementById('shell-quick-command-add');
 const shellQuickCommandDialog = document.getElementById('shell-quick-command-dialog');
 const shellQuickCommandDialogTitle = document.getElementById('shell-quick-command-dialog-title');
-const shellQuickCommandDialogCloseBtn = document.getElementById('shell-quick-command-dialog-close');
 const shellQuickCommandDialogCancelBtn = document.getElementById('shell-quick-command-dialog-cancel');
 const shellQuickCommandSaveBtn = document.getElementById('shell-quick-command-save');
 const shellQuickCommandLabelInput = document.getElementById('shell-quick-command-label');
@@ -5411,7 +5417,7 @@ function clearChartDataSession(tab) {
 
 function closeChartExport() {
     chartExportState = null;
-    chartExportDialog.classList.add('hidden');
+    hideAppDialog(chartExportDialog);
 }
 
 function openChartExport(tab) {
@@ -5427,7 +5433,7 @@ function openChartExport(tab) {
     chartExportStatus.textContent = windowSamples.length
         ? tr('main.chartExportWindowCount', { count: windowSamples.length }) + (tab.summaryHistory ? tr('main.chartExportSummaryWarning') : '')
         : tr('main.chartExportNoWindowData');
-    chartExportDialog.classList.remove('hidden');
+    showAppDialog(chartExportDialog, closeChartExport);
     (chartExportWindow.disabled ? chartExportAll : chartExportWindow).focus();
 }
 
@@ -5843,7 +5849,7 @@ function openChartSettings(tab) {
     updateChartSettingsMode();
     if (tab.sampleLine) discoverChartDialogFields();
     else renderChartFieldCandidates(tab.fields || []);
-    chartSettingsDialog.classList.remove('hidden');
+    showAppDialog(chartSettingsDialog, closeChartSettings);
     chartSampleLine.focus();
 }
 
@@ -5852,17 +5858,17 @@ function closeChartSettings() {
     clearTimeout(chartDiscoveryTimer);
     chartDiscoveryTimer = null;
     chartSettingsState = null;
-    chartSettingsDialog.classList.add('hidden');
+    hideAppDialog(chartSettingsDialog);
 }
 
 function openChartParsingGuide() {
     chartParsingGuideTrigger = document.activeElement;
-    chartParsingGuideDialog.classList.remove('hidden');
+    showAppDialog(chartParsingGuideDialog, closeChartParsingGuide);
     chartParsingGuideClose.focus();
 }
 
 function closeChartParsingGuide() {
-    chartParsingGuideDialog.classList.add('hidden');
+    hideAppDialog(chartParsingGuideDialog);
     chartParsingGuideTrigger?.focus();
     chartParsingGuideTrigger = null;
 }
@@ -5950,16 +5956,10 @@ chartFieldsToggle?.addEventListener('change', () => {
     checkboxes.forEach((checkbox, index) => { checkbox.checked = chartFieldsToggle.checked && index < 16; });
     updateChartFieldSelectionState();
 });
-document.getElementById('chart-settings-close')?.addEventListener('click', closeChartSettings);
 document.getElementById('chart-settings-cancel')?.addEventListener('click', closeChartSettings);
 document.getElementById('chart-settings-save')?.addEventListener('click', saveChartSettings);
 chartParsingGuideOpen?.addEventListener('click', openChartParsingGuide);
-chartParsingGuideClose?.addEventListener('click', closeChartParsingGuide);
 chartParsingGuideDone?.addEventListener('click', closeChartParsingGuide);
-document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !chartParsingGuideDialog?.classList.contains('hidden')) closeChartParsingGuide();
-});
-document.getElementById('chart-export-close')?.addEventListener('click', closeChartExport);
 chartExportWindow?.addEventListener('click', () => exportChartSamples('window'));
 chartExportAll?.addEventListener('click', () => exportChartSamples('all'));
 
@@ -6012,7 +6012,7 @@ function openRenameTabDialog(tabState) {
     // 清空会把他之前起的名字直接丢掉。
     renameTabInput.readOnly = followsPort;
     if (renameTabValidation) renameTabValidation.textContent = '';
-    renameTabDialog.classList.remove('hidden');
+    showAppDialog(renameTabDialog, closeRenameTabDialog);
     // 锁定时不给输入框焦点，否则用户会以为能输入却没反应；焦点交给开关本身。
     if (followsPort && renameTabFollowPortInput) renameTabFollowPortInput.focus();
     else {
@@ -6023,7 +6023,7 @@ function openRenameTabDialog(tabState) {
 
 function closeRenameTabDialog() {
     renameTabState = null;
-    renameTabDialog.classList.add('hidden');
+    hideAppDialog(renameTabDialog);
 }
 
 function saveRenamedTab() {
@@ -6053,7 +6053,6 @@ function saveRenamedTab() {
     closeRenameTabDialog();
 }
 
-document.getElementById('rename-tab-dialog-close').addEventListener('click', closeRenameTabDialog);
 document.getElementById('rename-tab-dialog-cancel').addEventListener('click', closeRenameTabDialog);
 document.getElementById('rename-tab-dialog-save').addEventListener('click', saveRenamedTab);
 renameTabInput.addEventListener('keydown', event => {
@@ -6430,13 +6429,13 @@ function openShellQuickCommandDialog(itemId = '') {
     const saveLabel = shellQuickCommandSaveBtn.querySelector('span:last-child');
     if (saveLabel) saveLabel.textContent = trFallback(item ? 'main.updateItem' : 'main.addToList', item ? 'Update Item' : 'Add to List');
     shellQuickCommandSaveBtn.querySelector('svg[data-material-icon]')?.replaceWith(createMaterialIcon(item ? 'edit' : 'add'));
-    shellQuickCommandDialog.classList.remove('hidden');
+    showAppDialog(shellQuickCommandDialog, closeShellQuickCommandDialog, { closeOnBackdrop: true });
     updateShellQuickCommandValidation();
     requestAnimationFrame(() => (item ? shellQuickCommandContentInput : shellQuickCommandLabelInput).focus());
 }
 
 function closeShellQuickCommandDialog() {
-    shellQuickCommandDialog?.classList.add('hidden');
+    hideAppDialog(shellQuickCommandDialog);
     editingShellQuickCommandId = '';
 }
 
@@ -6516,18 +6515,9 @@ function bindShellSidebarEvents() {
     });
 
     shellQuickCommandAddBtn?.addEventListener('click', () => openShellQuickCommandDialog());
-    shellQuickCommandDialogCloseBtn?.addEventListener('click', closeShellQuickCommandDialog);
     shellQuickCommandDialogCancelBtn?.addEventListener('click', closeShellQuickCommandDialog);
     shellQuickCommandSaveBtn?.addEventListener('click', saveShellQuickCommandFromDialog);
     shellQuickCommandContentInput?.addEventListener('input', updateShellQuickCommandValidation);
-    shellQuickCommandDialog?.addEventListener('click', event => {
-        if (event.target === shellQuickCommandDialog) closeShellQuickCommandDialog();
-    });
-    document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && !shellQuickCommandDialog?.classList.contains('hidden')) {
-            closeShellQuickCommandDialog();
-        }
-    });
 
     shellAutoCrlfCb?.addEventListener('change', () => {
         ipcRenderer.send('update-shell-options', {
@@ -6702,6 +6692,7 @@ function getShortcutAction(combo) {
 }
 
 function handleAppShortcut(event) {
+    if (hasOpenAppDialog(document)) return;
     const combo = shortcutFromEvent(event);
     if (!combo) return;
     const action = getShortcutAction(combo);
@@ -8867,7 +8858,6 @@ const quickSendAutoTriggerEnableInput = document.getElementById('quick-send-auto
 const openQuickSendDialogBtn = document.getElementById('open-quick-send-dialog-btn');
 const quickSendDialog = document.getElementById('quick-send-dialog');
 const quickSendDialogTitle = document.getElementById('quick-send-dialog-title');
-const quickSendDialogCloseBtn = document.getElementById('quick-send-dialog-close');
 const quickSendDialogCancelBtn = document.getElementById('quick-send-dialog-cancel');
 const quickSendLabelInput = document.getElementById('quick-send-label');
 const quickSendGroupSelect = document.getElementById('quick-send-group-select');
@@ -8879,7 +8869,6 @@ const quickSendGroupDeleteCancelBtn = document.getElementById('quick-send-group-
 const quickSendGroupDeleteConfirmBtn = document.getElementById('quick-send-group-delete-confirm');
 const quickSendGroupDialog = document.getElementById('quick-send-group-dialog');
 const quickSendGroupDialogTitle = document.getElementById('quick-send-group-dialog-title');
-const quickSendGroupDialogCloseBtn = document.getElementById('quick-send-group-dialog-close');
 const quickSendGroupDialogCancelBtn = document.getElementById('quick-send-group-dialog-cancel');
 const quickSendGroupDialogSaveBtn = document.getElementById('quick-send-group-dialog-save');
 const quickSendGroupDialogSaveLabel = quickSendGroupDialogSaveBtn.querySelector('span:last-child');
@@ -9572,7 +9561,7 @@ function getQuickEditorItem() {
 }
 
 function closeQuickSendDialog() {
-    quickSendDialog.classList.add('hidden');
+    hideAppDialog(quickSendDialog);
     editingQuickSendId = '';
     quickSendLabelInput.value = '';
     quickSendGroupSelect.value = '';
@@ -9626,7 +9615,7 @@ function openQuickSendDialog(itemId = '') {
         : tr('main.addToList');
     updateQuickSendValidation();
     renderQuickSendLists();
-    quickSendDialog.classList.remove('hidden');
+    showAppDialog(quickSendDialog, closeQuickSendDialog);
     requestAnimationFrame(() => (editing ? quickSendContentInput : quickSendLabelInput).focus());
 }
 
@@ -9929,7 +9918,7 @@ function setQuickSendGroupCollapsed(groupId, collapsed) {
 }
 
 function closeQuickSendGroupDialog() {
-    quickSendGroupDialog.classList.add('hidden');
+    hideAppDialog(quickSendGroupDialog);
     editingQuickSendGroupId = '';
     quickSendGroupNameInput.value = '';
     const trigger = quickSendGroupDialogTrigger;
@@ -9950,7 +9939,7 @@ function openQuickSendGroupDialog(groupId = '', trigger = document.activeElement
     quickSendGroupDialogSaveBtn.querySelector('svg[data-material-icon]')?.replaceWith(createMaterialIcon(group ? 'edit' : 'add'));
     quickSendGroupNameInput.value = group?.name || '';
     quickSendGroupDialogSaveBtn.disabled = !quickSendGroupNameInput.value.trim();
-    quickSendGroupDialog.classList.remove('hidden');
+    showAppDialog(quickSendGroupDialog, closeQuickSendGroupDialog);
     requestAnimationFrame(() => quickSendGroupNameInput.focus());
 }
 
@@ -9967,7 +9956,7 @@ function saveQuickSendGroupDialog() {
 
 function closeQuickSendGroupDeleteDialog({ restoreFocus = true } = {}) {
     deletingQuickSendGroupId = '';
-    quickSendGroupDeleteDialog.classList.add('hidden');
+    hideAppDialog(quickSendGroupDeleteDialog, { restoreFocus });
     const trigger = quickSendGroupDeleteTrigger;
     quickSendGroupDeleteTrigger = null;
     if (restoreFocus && trigger?.isConnected) requestAnimationFrame(() => trigger.focus());
@@ -9984,7 +9973,7 @@ function openQuickSendGroupDeleteDialog(groupId, trigger = document.activeElemen
         'Delete "{name}" and its {count} commands? This cannot be undone.',
         { name: group.name, count }
     );
-    quickSendGroupDeleteDialog.classList.remove('hidden');
+    showAppDialog(quickSendGroupDeleteDialog, closeQuickSendGroupDeleteDialog, { initialFocus: quickSendGroupDeleteCancelBtn });
     requestAnimationFrame(() => quickSendGroupDeleteCancelBtn.focus());
 }
 
@@ -10339,7 +10328,6 @@ quickSendGroupNameInput.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !quickSendGroupDialogSaveBtn.disabled) saveQuickSendGroupDialog();
 });
 quickSendGroupDialogSaveBtn.addEventListener('click', saveQuickSendGroupDialog);
-quickSendGroupDialogCloseBtn.addEventListener('click', closeQuickSendGroupDialog);
 quickSendGroupDialogCancelBtn.addEventListener('click', closeQuickSendGroupDialog);
 quickSendGroupDeleteCancelBtn.addEventListener('click', closeQuickSendGroupDeleteDialog);
 quickSendGroupDeleteConfirmBtn.addEventListener('click', () => {
@@ -10355,16 +10343,9 @@ quickSendGroupDeleteConfirmBtn.addEventListener('click', () => {
     setActionStatus(trFallback('main.quickSendGroupDeleted', 'Deleted group: {name}', { name: group.name }));
     requestAnimationFrame(() => quickSendListEl.querySelector('.quick-send-group-toggle')?.focus());
 });
-quickSendDialogCloseBtn.addEventListener('click', closeQuickSendDialog);
 quickSendDialogCancelBtn.addEventListener('click', closeQuickSendDialog);
 document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !quickSendGroupDialog.classList.contains('hidden')) {
-        closeQuickSendGroupDialog();
-    } else if (event.key === 'Escape' && !quickSendGroupDeleteDialog.classList.contains('hidden')) {
-        closeQuickSendGroupDeleteDialog();
-    } else if (event.key === 'Escape' && !quickSendDialog.classList.contains('hidden')) {
-        closeQuickSendDialog();
-    } else if (event.key === 'Escape' && quickSendReorderContexts.some(context => context.editMode)) {
+    if (event.key === 'Escape' && quickSendReorderContexts.some(context => context.editMode)) {
         quickSendReorderContexts.forEach(context => setQuickSendEditMode(context, false));
     }
 });
@@ -10378,4 +10359,5 @@ const logCodecPanel = createLogCodecPanel({
 });
 document.getElementById('log-codec-configure').addEventListener('click', () => logCodecPanel.open(activeGroupId));
 document.addEventListener('log-codec-group-changed', event => logCodecPanel.refresh(event.detail));
+require('./src/common/update-prompt').mountUpdatePrompt({ document, ipcRenderer });
 logCodecPanel.refresh(activeGroupId);

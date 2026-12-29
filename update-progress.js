@@ -1,6 +1,10 @@
 'use strict';
 
 const { ipcRenderer } = require('electron');
+const { createAppDialog } = require('./src/common/app-dialog');
+const progressDialog = document.getElementById('update-progress-dialog');
+const modal = createAppDialog({ root: progressDialog, document, onClose: () => ipcRenderer.send('close-update-download') });
+modal.show();
 
 const statusEl = document.getElementById('status');
 const detailsEl = document.getElementById('details');
@@ -29,6 +33,10 @@ function showProgress(progress = {}) {
 ipcRenderer.on('update-download-init', (event, data = {}) => {
     strings = data;
     document.title = data.title || document.title;
+    document.getElementById('update-progress-title').textContent = data.title || document.title;
+    const dismiss = progressDialog.querySelector('.app-dialog-close');
+    dismiss.setAttribute('aria-label', data.close || 'Close');
+    dismiss.title = data.close || 'Close';
     statusEl.textContent = `${data.downloading || 'Downloading...'} 0%`;
     detailsEl.textContent = data.version ? `v${data.version}` : '';
     channelEl.textContent = data.updateChannel

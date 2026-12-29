@@ -1032,7 +1032,7 @@ test('filter and shell tabs support persistent double-click renaming', () => {
   assert.match(renderer, /function openRenameTabDialog\(tabState\)/);
   assert.match(renderer, /rename-tab-dialog-save'\)\.addEventListener\('click', saveRenamedTab\)/);
   assert.match(renderer, /rename-tab-dialog-cancel'\)\.addEventListener\('click', closeRenameTabDialog\)/);
-  assert.match(renderer, /rename-tab-dialog-close'\)\.addEventListener\('click', closeRenameTabDialog\)/);
+  assert.match(renderer, /showAppDialog\(renameTabDialog, closeRenameTabDialog\)/);
   assert.doesNotMatch(renderer, /renameTabDialog\.addEventListener\('click'/);
   assert.doesNotMatch(renderer, /quickSendDialog\.addEventListener\('click'/);
   assert.match(renderer, /title: tab\.title \|\| ''/);
@@ -1213,7 +1213,8 @@ test('update confirmation opens a controlled download window with progress and i
   assert.doesNotMatch(main, /promptToInstallDownloadedUpdate/);
   assert.match(main, /const isTrustedSource = sourceWindow === updateDownloadWindow \|\| sourceWindow === prefsWindow/);
   assert.match(main, /if \(updatePromptState\.phase !== 'downloaded' \|\| !isTrustedSource\) return;\s*autoUpdater\.quitAndInstall\(\);/s);
-  assert.match(main, /closable:\s*false/);
+  assert.match(main, /closable:\s*true/);
+  assert.match(main, /requestUpdatePrompt\(\{ window: mainWindow, ipcMain/);
   assert.match(main, /if \(status === 'error' \|\| status === 'cancelled'\) updateDownloadWindow\.setClosable\(true\)/);
   assert.match(main, /sendUpdateDownloadStatus\('progress', progressObj\)/);
   assert.match(main, /sendUpdateDownloadStatus\('downloaded', info\)/);

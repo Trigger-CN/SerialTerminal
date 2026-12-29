@@ -1,12 +1,15 @@
 'use strict';
 
+const { createAppDialog } = require('../common/app-dialog');
+
 function mountRemotePanel(root, ipcRenderer) {
   const form = document.createElement('div');
   form.innerHTML = `<button type="button" class="secondary remote-open">Remote Agent / 远程访问</button>
-    <dialog class="app-dialog app-settings-dialog remote-dialog" aria-labelledby="remote-settings-title" aria-describedby="remote-settings-hint">
+    <div class="app-dialog-overlay remote-overlay hidden" hidden>
+    <section class="app-dialog app-settings-dialog remote-dialog" role="dialog" aria-modal="true" aria-labelledby="remote-settings-title" aria-describedby="remote-settings-hint">
       <header class="app-dialog-header">
         <h2 id="remote-settings-title">Remote Agent · 远程访问</h2>
-        <button type="button" class="app-dialog-close remote-dismiss" aria-label="关闭 / Close">×</button>
+        <button type="button" class="app-dialog-close remote-dismiss" aria-label="关闭 / Close" title="关闭 / Close"></button>
       </header>
       <div class="app-dialog-body app-settings-body remote-settings-body">
         <section class="app-settings-section" aria-labelledby="remote-connection-title">
@@ -57,10 +60,13 @@ function mountRemotePanel(root, ipcRenderer) {
           <button type="button" class="secondary remote-close">关闭 / Close</button>
         </div>
       </footer>
-    </dialog>`;
+    </section></div>`;
   root.append(form);
   const get = selector => form.querySelector(selector);
-  const dialog = get('dialog'), message = get('.remote-message');
+  const dialog = get('.remote-overlay'), message = get('.remote-message');
+  let refreshTimer, displayGeneration = 0;
+  const hideSecret = () => { get('.remote-secret').value = ''; get('.remote-secret').hidden = true; };
+  const modal = createAppDialog({ root: dialog, document, onHide: () => { displayGeneration++; clearInterval(refreshTimer); hideSecret(); } });
   async function refresh() {
     const state = await ipcRenderer.invoke('remote-api-status');
     for (const [selector, selected] of [['.remote-groups', state.authorizedGroups], ['.remote-control-groups', state.controlGroups], ['.remote-write-groups', state.writeGroups], ['.remote-manage-groups', state.manageGroups]]) {
@@ -113,14 +119,12 @@ function mountRemotePanel(root, ipcRenderer) {
     if (!(state.sessions || []).length) list.textContent = '暂无打开或远程管理中的串口会话。';
   }
   async function updateControls() { renderControls(await ipcRenderer.invoke('remote-api-status')); }
-  let refreshTimer;
-  dialog.addEventListener('close', () => clearInterval(refreshTimer));
   async function action(fn) {
     message.textContent = '';
     try { await fn(); } catch (error) { message.textContent = error.message; }
   }
   get('.remote-open').onclick = () => action(async () => {
-    await refresh(); dialog.showModal();
+    await refresh(); modal.show();
     clearInterval(refreshTimer); refreshTimer = setInterval(() => action(updateControls), 1000);
   });
   get('.remote-enable').onclick = () => action(async () => {
@@ -134,18 +138,17 @@ function mountRemotePanel(root, ipcRenderer) {
   });
   get('.remote-disable').onclick = () => action(async () => { await ipcRenderer.invoke('remote-api-stop'); await refresh(); });
   get('.remote-token').onclick = () => action(async () => {
+    const generation = displayGeneration;
     const identity = await ipcRenderer.invoke('remote-api-token');
+    if (!modal.isOpen || generation !== displayGeneration) return;
     get('.remote-secret').hidden = false; get('.remote-secret').value = identity.token;
     message.textContent = `serviceId: ${identity.serviceId} · 令牌仅交给获准访问所选分组的客户端。`;
   });
-  const hideSecret = () => { get('.remote-secret').value = ''; get('.remote-secret').hidden = true; };
   get('.remote-rotate').onclick = () => action(async () => {
     if (!window.confirm('撤销旧令牌？所有客户端都需要更新凭据。Replace the API token?')) return;
     await ipcRenderer.invoke('remote-api-rotate-token'); hideSecret();
     message.textContent = '旧令牌已撤销，请重新显示并配置新令牌。';
   });
-  get('.remote-dismiss').onclick = () => dialog.close();
-  get('.remote-close').onclick = () => dialog.close();
-  dialog.addEventListener('close', hideSecret);
+  get('.remote-close').onclick = () => modal.hide();
 }
 module.exports = { mountRemotePanel };

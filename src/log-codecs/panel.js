@@ -1,10 +1,12 @@
 'use strict';
 
 const { normalizeReceiveCodec, PIGWEED_CODEC_ID } = require('./config');
+const { createAppDialog } = require('../common/app-dialog');
 
 function createLogCodecPanel({ document, ipcRenderer, tr, getGroup, getDisplay, onApplied }) {
   const byId = id => document.getElementById(id);
   const dialog = byId('log-codec-dialog');
+  const modal = createAppDialog({ root: dialog, document, onClose: close });
   const select = byId('log-codec-select');
   const fields = byId('log-codec-fields');
   const status = byId('log-codec-status');
@@ -125,7 +127,7 @@ function createLogCodecPanel({ document, ipcRenderer, tr, getGroup, getDisplay, 
     draft = normalizeReceiveCodec(group.receiveCodec);
     choices.clear(); choices.set(draft.codecId, normalizeReceiveCodec(draft));
     previousFocus = document.activeElement;
-    dialog.classList.remove('hidden');
+    modal.show();
     byId('log-codec-title').textContent = `${label('title')} · ${group.title || id}`;
     status.textContent = draft.codecId === 'plain' ? label('plain') : label('firmwareUnknown'); preview.value = '';
     setChoices(); setBusy(false);
@@ -134,7 +136,7 @@ function createLogCodecPanel({ document, ipcRenderer, tr, getGroup, getDisplay, 
   }
   function close() {
     if (jobId) ipcRenderer.send('log-codec-offline-cancel', jobId);
-    dialog.classList.add('hidden');
+    modal.hide();
     generation++;
     previousFocus?.focus();
   }
@@ -219,16 +221,6 @@ function createLogCodecPanel({ document, ipcRenderer, tr, getGroup, getDisplay, 
   byId('log-codec-open-file').addEventListener('click', () => offline(false));
   byId('log-codec-export').addEventListener('click', () => offline(true));
   byId('log-codec-cancel').addEventListener('click', () => { if (jobId) ipcRenderer.send('log-codec-offline-cancel', jobId); });
-  byId('log-codec-close').addEventListener('click', close);
-  dialog.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { event.stopPropagation(); close(); }
-    if (event.key !== 'Tab') return;
-    const nodes = Array.from(dialog.querySelectorAll('button, select, input, textarea')).filter(node => !node.disabled && node.getClientRects().length);
-    const index = nodes.indexOf(document.activeElement);
-    if (nodes.length && ((event.shiftKey && index <= 0) || (!event.shiftKey && index === nodes.length - 1))) {
-      event.preventDefault(); nodes[event.shiftKey ? nodes.length - 1 : 0].focus();
-    }
-  });
   ipcRenderer.on('log-codec-offline-progress', (_event, progress) => {
     if (progress.jobId !== jobId) return;
     if (progress.text) preview.value += progress.text;

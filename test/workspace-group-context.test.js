@@ -48,7 +48,7 @@ function fixture() {
   run(section('function moveTabToGroupPane(', 'function bindWorkspaceTabDragging('));
   run(section('const persistFilterTabsTimers', 'function updateShellTextMode('));
   run(section('function persistChartTabs(', 'function getChartParserConfig('));
-  run(section('function saveRenamedTab(', "document.getElementById('rename-tab-dialog-close')"));
+  run(section('function saveRenamedTab(', "document.getElementById('rename-tab-dialog-cancel')"));
   context.getGroupWorkspaceLayout=id=>layouts.get(id);
   context.workspaceManager=run("getGroupWorkspaceManager('default')");
   return {context,layouts,filters,charts,messages,events,timers,run};

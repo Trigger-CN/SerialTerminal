@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard, net, safeSt
 const path = require('path');
 const fs = require('fs');
 const { createTelemetryReporter, UUID_PATTERN } = require('./src/common/telemetry-reporter');
+const { requestUpdatePrompt } = require('./src/common/update-prompt-request');
 const pty = require('node-pty');
 const { SerialPort } = require('serialport');
 const iconv = require('iconv-lite');
@@ -1792,11 +1793,11 @@ function createUpdateDownloadWindow(info) {
 
   updateDownloadWindow = new BrowserWindow({
     width: 460,
-    height: 260,
+    height: 340,
     minWidth: 460,
-    minHeight: 260,
+    minHeight: 340,
     maxWidth: 460,
-    maxHeight: 260,
+    maxHeight: 340,
     parent: mainWindow,
     title: tr('updateDialog.softwareUpdateTitle'),
     icon: APP_ICON_PATH,
@@ -1804,7 +1805,7 @@ function createUpdateDownloadWindow(info) {
     ...themedTitleBar('#252526'),
     autoHideMenuBar: true,
     minimizable: true,
-    closable: false,
+    closable: true,
     resizable: false,
     webPreferences: {
       nodeIntegration: true,
@@ -1817,6 +1818,7 @@ function createUpdateDownloadWindow(info) {
     updateDownloadWindow?.webContents.send('update-download-init', {
       version: info?.version || '',
       title: tr('updateDialog.softwareUpdateTitle'),
+      close: tr('main.close'),
       downloading: tr('prefs.downloading'),
       downloaded: tr('updateDialog.versionDownloaded'),
       installAndRestart: tr('updateDialog.installAndRestart'),
@@ -2025,16 +2027,13 @@ async function promptForAvailableUpdate(info, isStartupPrompt = false) {
     tr('updateDialog.notNow'),
     tr('updateDialog.skipThisVersion')
   ];
-  const result = await dialog.showMessageBox(mainWindow, {
-    type: 'info',
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const result = await requestUpdatePrompt({ window: mainWindow, ipcMain, data: {
     buttons,
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true,
     title: tr('updateDialog.softwareUpdateTitle'),
     message: tr('updateDialog.versionAvailable', { version }),
     detail: `${isStartupPrompt ? tr('updateDialog.foundOnStartup') : tr('updateDialog.newUpdateAvailable')}${detailLines.length ? `\n\n${detailLines.join('\n')}` : ''}`
-  });
+  } });
 
   if (result.response === 0) {
     startUpdateDownload(info);
@@ -3035,6 +3034,11 @@ autoUpdater.on('update-downloaded', (info) => {
 ipcMain.on('cancel-update-download', event => {
   if (BrowserWindow.fromWebContents(event.sender) !== updateDownloadWindow) return;
   cancelUpdateDownload();
+});
+
+ipcMain.on('close-update-download', event => {
+  if (BrowserWindow.fromWebContents(event.sender) !== updateDownloadWindow) return;
+  closeUpdateDownloadWindow();
 });
 
 ipcMain.on('check-for-updates', () => {
