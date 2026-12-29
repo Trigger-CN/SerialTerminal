@@ -58,6 +58,24 @@ if (process.env.ST_EXECUTABLE) test('actual standalone executable works without 
   fs.copyFileSync(original, executable); fs.chmodSync(executable, 0o755);
   const env = { ...process.env, PATH: directory, NODE_PATH: directory, NODE_OPTIONS: '--require=nonexistent-external-module' };
   delete env.ST_EXECUTABLE;
+  if (process.platform === 'win32') {
+    // An inherited PowerShell 7 module path must not select a different ACL implementation.
+    const moduleDirectory = path.join(directory, 'Microsoft.PowerShell.Security');
+    fs.mkdirSync(moduleDirectory);
+    fs.writeFileSync(path.join(moduleDirectory, 'Microsoft.PowerShell.Security.psd1'), `@{
+      ModuleVersion = '7.0.0.0'
+      GUID = 'a3c81535-6496-43fa-a1d3-330b6021bd45'
+      RootModule = 'Microsoft.PowerShell.Security.psm1'
+      FunctionsToExport = @('Get-Acl', 'Set-Acl')
+    }`);
+    fs.writeFileSync(path.join(moduleDirectory, 'Microsoft.PowerShell.Security.psm1'), `
+      function Get-Acl { throw 'Unexpected inherited ACL module' }
+      function Set-Acl { throw 'Unexpected inherited ACL module' }
+      Export-ModuleMember -Function Get-Acl,Set-Acl
+    `);
+    for (const key of Object.keys(env)) if (key.toUpperCase() === 'PSMODULEPATH') delete env[key];
+    env.PSModulePath = directory;
+  }
   const invoke = (args, input) => execute(executable, args, directory, env, input);
   const help = await invoke(['--help']);
   assert.equal(help.code, 0, help.stderr); assert.equal(help.stderr, '');

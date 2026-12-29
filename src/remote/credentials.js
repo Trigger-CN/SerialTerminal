@@ -16,6 +16,11 @@ function validateToken(value) {
 }
 
 function windowsPermissions(file, create) {
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0');
+  const env = { ...process.env, SERIALTERMINAL_CREDENTIAL_PATH: file, SERIALTERMINAL_CREDENTIAL_CREATE: create ? '1' : '0' };
+  // PowerShell 7's inherited module path can shadow Windows PowerShell's ACL cmdlets.
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'PSMODULEPATH') delete env[key];
+  env.PSModulePath = path.join(powershell, 'Modules');
   const script = `
 $ErrorActionPreference = 'Stop'
 try {
@@ -39,9 +44,9 @@ try {
   exit 0
 } catch { exit 1 }
 `;
-  const result = spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+  const result = spawnSync(path.join(powershell, 'powershell.exe'),
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
-      env: { ...process.env, SERIALTERMINAL_CREDENTIAL_PATH: file, SERIALTERMINAL_CREDENTIAL_CREATE: create ? '1' : '0' },
+      env,
       windowsHide: true, stdio: 'ignore', timeout: 10000
     });
   if (result.error || result.status !== 0) throw credentialError('CREDENTIAL_PERMISSIONS', 'Credential file requires a protected current-user-only ACL; automatic permission setup or verification failed');
