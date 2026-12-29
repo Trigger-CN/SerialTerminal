@@ -2247,7 +2247,7 @@ function splitWorkspaceTabIntoPane({ tabId, groupId, orientation }) {
 }
 
 
-// 二级标签行的动作按钮组（新建 Shell / 过滤 / 图表）——**唯一构造路径**。
+// 标签行动作组（新建 Shell / 过滤 / 图表 / 串口）——共用构造，运行态仅在主标签栏显示。
 //
 // 为什么必须只留这一条：默认分组的 pane-1/pane-2 在 index.html 里有静态标记，
 // 非默认分组的 pane 由 createGroupPaneElement 现建。两处各写一份的代价是实测过的：
@@ -4136,15 +4136,8 @@ document.querySelectorAll('#group-workspace .pane-tabs-list').forEach(listEl => 
     if (inlineBtn) actions.appendChild(inlineBtn);
 });
 
-// 新建 Shell 图标：一级栏与二级栏**永久同时显示**（用户裁决，见 memory-ede39045）。
-//
-// 历史：这里曾经为了「屏幕上恰好一个入口」而双向写 `button.hidden = isMultiGroup`，
-// 但那套互斥判据在「点第二组、再点 Shell」时把两个一级入口一起藏掉（实测 diag1051：
-// 按钮自身 hidden 都是 false，真正的封因是它们所在的列被隐藏，见 getVisibleGroupRow）。
-// 现在改为：两级的图标都恒显示，可见性不再由形态决定，而是由它们**落在哪一行**保证。
-//
-// 这里仍然要把历史上写过的 `hidden = true` 洗干净：多分组→单分组、或建过新 pane 之后，
-// 旧值会留在 DOM 上，不重写就会「看起来又没显示」。
+// 初始化兼容入口只清理按钮自身的旧 hidden 值。
+// 运行态动作组是否显示由 layout-renderer 按 rootLevel 统一控制，二级栏不显示新增按钮。
 function syncShellAddButtonVisibility() {
     if (addShellTabBtn) addShellTabBtn.hidden = false;
     // 按 id 后缀扫而不是逐个记引用：组内分屏与新建分组都会现造新 pane。

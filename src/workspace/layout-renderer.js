@@ -22,6 +22,7 @@ function createLayoutRenderer({ document, host, createPane, getButton, getGroupB
             const header = element.querySelector('.pane-tabs-header');
             const list = element.querySelector('.pane-tabs-list');
             const content = element.querySelector('.pane-tabs-content');
+            const actions = element.querySelector('.pane-tab-actions');
             list.dataset.layoutNodeId = node.id;
             list.addEventListener('click', event => {
                 if (event.target.closest('.main-tab-close')) return;
@@ -36,7 +37,7 @@ function createLayoutRenderer({ document, host, createPane, getButton, getGroupB
                 event.preventDefault(); event.stopImmediatePropagation();
                 onMenu(button.dataset.target || button.dataset.groupId, button.dataset.layoutItemId, node.id);
             }, true);
-            entry = { element, header, list, content };
+            entry = { element, header, list, content, actions };
         } else {
             const element = document.createElement('div');
             element.className = 'layout-split';
@@ -126,6 +127,7 @@ function createLayoutRenderer({ document, host, createPane, getButton, getGroupB
             }
             element.dataset.groupId = node.groupId || '';
             entry.header.hidden = node.headerHidden === true;
+            entry.actions.hidden = !node.rootLevel;
             if (node.canCollapse && !entry.collapseButton) {
                 const button = document.createElement('button');
                 button.className = 'pane-action-btn layout-collapse';

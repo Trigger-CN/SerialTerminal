@@ -163,16 +163,51 @@ test('single/multi production rendering keeps panel/button/PTY identity across t
     assert.equal(f.document.getElementById('tab-shell-1'), panel); assert.equal(panel.pty, pty); assert.equal(f.document.querySelector('.main-tab[data-target="tab-shell-1"]'), button);
     assert.equal(f.host.querySelectorAll('.main-tab-pane').filter(node => node.id === 'tab-shell-1').length, 1);
 });
-test('all root/sub creation controls use common construction and route to clicked region owner', () => {
+test('only root creation controls are shown and keep routing to the clicked region owner', () => {
     const f = fixture(true); f.act({ type: 'split-group', groupId: 'c' }); f.context.activeGroupId = 'default';
     const stackId = model.locateTab(f.read(), 'fc').stack.id, pane = f.document.getElementById(stackId);
-    const rootActions = f.host.querySelector('.pane-tab-actions'), actions = pane.querySelector('.pane-tab-actions');
-    assert.deepEqual(rootActions.children.map(button => button.className), actions.children.map(button => button.className));
-    assert.equal(actions.children.length, 4);
-    actions.children.find(button => button.id.includes('new-filter')).emit('click');
+    const rootId = model.rootStackOf(f.read(), model.locateTab(f.read(), 'fc')).id;
+    const rootActions = f.document.getElementById(rootId).querySelector('.pane-tab-actions'), actions = pane.querySelector('.pane-tab-actions');
+    assert.equal(rootActions.hidden, false); assert.equal(actions.hidden, true);
+    assert.equal(rootActions.children.length, 4);
+    rootActions.children.find(button => button.id.includes('new-filter')).emit('click');
     assert.equal(f.read().tabs['new-filter'].ownerGroupId, 'c'); assert.equal(model.locateTab(f.read(), 'new-filter').stack.id, stackId);
-    actions.children.find(button => button.id.includes('new-shell')).emit('click');
-    assert.equal(model.locateTab(f.read(), 'new-shell').stack.id, model.rootStackOf(f.read(), model.locateTab(f.read(), 'fc')).id);
+    rootActions.children.find(button => button.id.includes('new-chart')).emit('click');
+    assert.equal(f.read().tabs['new-chart'].ownerGroupId, 'c'); assert.equal(model.locateTab(f.read(), 'new-chart').stack.id, stackId);
+    rootActions.children.find(button => button.id.includes('new-shell')).emit('click');
+    assert.equal(model.locateTab(f.read(), 'new-shell').stack.id, rootId);
+    rootActions.children.find(button => button.id.includes('new-serial')).emit('click');
+    assert.equal(f.saved.at(-1), 'add-group');
+});
+
+test('creation actions follow root level through single/multiple groups, nested splits and merge', () => {
+    const f = fixture();
+    const check = () => {
+        f.render();
+        const visit = node => {
+            if (node.type === 'split') return node.children.forEach(visit);
+            const actions = f.document.getElementById(node.id).querySelector('.pane-tab-actions');
+            assert.equal(actions.hidden, !node.rootLevel, node.id);
+            assert.equal(actions.children.length, 4);
+            for (const member of node.members) if (member.content) visit(member.content);
+        };
+        visit(model.buildRenderPlan(f.read()).root);
+    };
+    check();
+    const id = model.locateTab(f.read(), 'tab-main').stack.id;
+    const actions = f.document.getElementById(id).querySelector('.pane-tab-actions');
+    f.act({ type: 'split-tab', tabId: 'f1', direction: 'bottom' }); check();
+    f.mount('mb'); f.act({ type: 'add-group', options: { id: 'b', mainId: 'mb' } }); check();
+    assert.equal(f.document.getElementById(id).querySelector('.pane-tab-actions'), actions); assert.equal(actions.hidden, false);
+    const subId = model.locateTab(f.read(), 'tab-main').stack.id;
+    assert.notEqual(subId, id);
+    assert.equal(f.document.getElementById(subId).querySelector('.pane-tab-actions').hidden, true);
+    f.act({ type: 'split-group', groupId: 'b' }); check();
+    f.act({ type: 'split-tab', tabId: 'tab-shell-1', direction: 'right' }); check();
+    f.act({ type: 'merge', groupId: 'b' }); check();
+    f.act({ type: 'remove-group', groupId: 'b' }); check();
+    assert.equal(actions.hidden, false);
+    f.act({ type: 'collapse-all' }); check();
 });
 test('business DOM exists before one-time import and later config echoes cannot replace live model', () => {
     const f = fixture(); f.context.workspaceModel = null;
