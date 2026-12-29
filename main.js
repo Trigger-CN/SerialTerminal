@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { createTelemetryReporter, UUID_PATTERN } = require('./src/common/telemetry-reporter');
 const { requestUpdatePrompt } = require('./src/common/update-prompt-request');
+const { DownloadSpeedTracker } = require('./src/common/download-speed');
 const pty = require('node-pty');
 const { SerialPort } = require('serialport');
 const iconv = require('iconv-lite');
@@ -137,6 +138,7 @@ let prefsWindow;
 let updateDownloadWindow;
 let updateCheckTimer;
 let updateDownloadToken = null;
+const updateDownloadSpeed = new DownloadSpeedTracker();
 let updateFeedFallbackActive = false;
 let updateDownloadFallbackActive = false;
 let updateMetadataCandidates = buildUpdateMetadataCandidates('', process.platform);
@@ -2107,6 +2109,7 @@ async function downloadUpdateWithFallback(token) {
       autoUpdater.disableDifferentialDownload = getUpdateChannel(metadataUrl, sourceInfo, process.platform, UPDATE_PACKAGE_TYPE) === 'Gitee';
       updatePromptState.latestInfo = withUpdateChannel({ ...sourceInfo, updateChannel: '' });
       log.info(`Downloading update from source ${index + 1}/${updateMetadataCandidates.length}: ${metadataUrl}`);
+      updateDownloadSpeed.reset();
       return autoUpdater.downloadUpdate(token);
     }, {
       isCancelled: () => token.cancelled,
@@ -3014,7 +3017,7 @@ autoUpdater.on('error', (err) => {
 });
 
 autoUpdater.on('download-progress', (progressObj) => {
-  progressObj = { ...progressObj, updateChannel: updatePromptState.latestInfo?.updateChannel || '' };
+  progressObj = { ...progressObj, bytesPerSecond: updateDownloadSpeed.update(progressObj), updateChannel: updatePromptState.latestInfo?.updateChannel || '' };
   updatePromptState.latestProgress = progressObj;
   sendUpdateStatusToPrefs('download-progress', progressObj);
   sendUpdateDownloadStatus('progress', progressObj);
