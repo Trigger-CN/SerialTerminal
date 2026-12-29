@@ -7,11 +7,12 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../src/remote/panel.js'), 'utf8');
 const { createDialogDocument } = require('./app-dialog-fixture');
+const { t, translations } = require('../src/common/i18n');
 
 function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-only', serviceId: 'synthetic-service' })) {
-  let form, timer, cleared = 0, confirmed = true;
+  let form, timer, cleared = 0, confirmed = true, language = 'zh-CN', confirmText;
   const dom = createDialogDocument();
-  const elements = new Map(), calls = [];
+  const elements = new Map(), nodes = [], calls = [];
   class Element extends dom.Element {
     constructor(tag) { super(); this.tag = tag; this.children = []; this.value = ''; this.checked = false; this.classList.toggle = (name, value) => value ? this.classes.add(name) : this.classes.delete(name); }
     append(...children) { this.children.push(...children); }
@@ -19,7 +20,10 @@ function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-
     addEventListener(name, callback) { super.addEventListener(name, callback); }
     contains() { return true; }
     querySelector(selector) { return elements.get(selector); }
+    setAttribute(name, value) { this.attributes ??= {}; this.attributes[name] = value; }
     querySelectorAll(selector) {
+      const data = { '[data-i18n]': 'i18n', '[data-i18n-title]': 'i18nTitle', '[data-i18n-aria-label]': 'i18nAriaLabel' }[selector];
+      if (data) return nodes.filter(node => node.dataset?.[data]);
       if (selector === '.app-dialog-close') return [elements.get('.remote-dismiss')];
       if (selector.startsWith('button,')) return [elements.get('.remote-dismiss'), elements.get('.remote-close')];
       const container = elements.get(selector.split(' ')[0]);
@@ -27,9 +31,15 @@ function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-
     }
     set innerHTML(html) {
       this.html = html;
-      for (const [, tag, attributes] of html.matchAll(/<(button|section|input|textarea|div|p|pre|span)\b([^>]*)>/g)) {
+      for (const [, tag, attributes] of html.matchAll(/<(button|section|input|textarea|div|p|pre|span|h2|h3|small|legend)\b([^>]*)>/g)) {
         const element = new Element(tag), classes = /class="([^"]*)"/.exec(attributes)?.[1]?.split(' ') || [];
         for (const name of classes) elements.set('.' + name, element);
+        const id = /\bid="([^"]*)"/.exec(attributes)?.[1]; if (id) elements.set('#' + id, element);
+        element.dataset = {};
+        for (const [, name, value] of attributes.matchAll(/data-(i18n(?:-title|-aria-label)?)="([^"]*)"/g)) {
+          element.dataset[name.replace(/-([a-z])/g, (_, char) => char.toUpperCase())] = value;
+        }
+        nodes.push(element);
         element.value = /value="([^"]*)"/.exec(attributes)?.[1] || '';
         element.hidden = /\bhidden\b/.test(attributes);
       }
@@ -50,13 +60,15 @@ function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-
   dom.document.createTextNode = text => ({ textContent: text });
   const context = { module: { exports: {} }, URL, Date, require: name => { assert.equal(name, '../common/app-dialog'); return require('../src/common/app-dialog'); },
     document: dom.document,
-    window: { confirm: () => confirmed }, setInterval: callback => { timer = callback; return 1; }, clearInterval: () => { cleared++; }
+    window: { confirm: text => { confirmText = text; return confirmed; } }, setInterval: callback => { timer = callback; return 1; }, clearInterval: () => { cleared++; }
   };
   vm.runInNewContext(source, context);
-  context.module.exports.mountRemotePanel({ append: element => { form = element; } }, ipc);
+  const panel = context.module.exports.mountRemotePanel({ append: element => { form = element; } }, ipc, (key, params) => t(language, key, params));
   return { get, calls, html: () => form.html, open: () => get('.remote-open').onclick(),
     inputs: selector => get(selector).children.map(label => label.children[0]), tick: () => timer(), escape: () => dom.document.fire('keydown', { key: 'Escape' }),
-    setConfirm: value => { confirmed = value; }, cleared: () => cleared };
+    setConfirm: value => { confirmed = value; }, confirmText: () => confirmText, cleared: () => cleared,
+    setLanguage: value => { language = value; panel.refreshLanguage(); },
+    failToken: () => { tokenResponse = () => { throw new Error('<synthetic-error>'); }; } };
 }
 
 test('Remote settings use the shared dialog/form and stay hidden until opened', async () => {
@@ -129,4 +141,70 @@ test('Remote ignores a token response arriving after close, even after reopening
   assert.equal(f.get('.remote-secret').value, '');
   assert.equal(f.get('.remote-secret').hidden, true);
   assert(!f.calls.some(([name]) => name === 'remote-api-stop'));
+});
+
+test('Remote static text and accessibility labels resolve in all configured languages', () => {
+  const f = fixture();
+  for (const language of Object.keys(translations)) {
+    f.setLanguage(language);
+    assert.equal(f.get('#remote-settings-title').textContent, t(language, 'remote.title'));
+    assert.equal(f.get('.remote-enable').textContent, t(language, 'remote.enable'));
+    assert.equal(f.get('.remote-dismiss').title, t(language, 'remote.close'));
+    assert.equal(f.get('.remote-dismiss').attributes['aria-label'], t(language, 'remote.close'));
+    assert.equal(f.get('.remote-secret').attributes['aria-label'], t(language, 'remote.tokenLabel'));
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test('Remote language changes preserve drafts and focused control nodes without IPC', async () => {
+  const f = fixture({ sessions: [{ groupId: 'a', portPath: 'SYNTHETIC', control: { mode: 'remote', controller: '<synthetic-ai>', expiresAt: Date.now() + 10000, automationPaused: true } }],
+    projections: [{ groupId: 'a', sessionId: 's1', projectionId: 'p1', policyVersion: 1, codecId: '<test>', state: 'ready' }] });
+  await f.open();
+  const checked = f.inputs('.remote-groups')[0], projection = f.inputs('.remote-log-projections')[0];
+  checked.checked = true; projection.checked = true; f.get('.remote-port').value = '18000';
+  const controls = f.get('.remote-controls').children[0].children[1].children;
+  const before = f.calls.length;
+  for (const language of Object.keys(translations)) {
+    f.setLanguage(language);
+    assert.equal(f.inputs('.remote-groups')[0], checked); assert(checked.checked);
+    assert.equal(f.inputs('.remote-log-projections')[0], projection); assert(projection.checked);
+    assert.equal(f.get('.remote-port').value, '18000');
+    assert.equal(f.get('.remote-controls').children[0].children[1].children[0], controls[0]);
+    assert.equal(controls[0].textContent, t(language, 'remote.takeLocal'));
+    assert(f.get('.remote-controls').children[0].children[0].textContent.includes(t(language, 'remote.automationPaused')));
+    assert(f.get('.remote-log-projections').children[0].children[1].textContent.includes(t(language, 'remote.projectionReady')));
+    assert(f.get('.remote-manage-groups').children[1].children[1].textContent.includes(t(language, 'remote.selectLocalPort')));
+    assert.equal(f.calls.length, before);
+  }
+});
+
+test('Remote enabled summary and empty states follow the current language', async () => {
+  const f = fixture({ groups: [] }); await f.open();
+  f.setLanguage('ja');
+  assert.equal(f.get('.remote-groups').textContent, t('ja', 'remote.noGroups'));
+  assert.equal(f.get('.remote-log-projections').textContent, t('ja', 'remote.noProjections'));
+  assert.equal(f.get('.remote-controls').textContent, t('ja', 'remote.noSessions'));
+  const enabled = fixture(); await enabled.open(); await enabled.get('.remote-enable').onclick();
+  for (const language of Object.keys(translations)) {
+    enabled.setLanguage(language);
+    assert.equal(enabled.get('.remote-service-state').textContent, t(language, 'remote.enabled'));
+    assert(enabled.get('.remote-status').textContent.includes(t(language, 'remote.controlDenied')));
+    assert.match(enabled.get('.remote-status').textContent, /SSH: -L 127\.0\.0\.1:17322:127\.0\.0\.1:17321/);
+  }
+});
+
+test('Remote token messages, native confirmation and error context are localized safely', async () => {
+  const f = fixture(); await f.open(); await f.get('.remote-token').onclick();
+  for (const language of Object.keys(translations)) {
+    f.setLanguage(language);
+    assert.equal(f.get('.remote-secret').value, 'synthetic-token-only');
+    assert.equal(f.get('.remote-message').textContent, t(language, 'remote.tokenRevealed', { serviceId: 'synthetic-service' }));
+    f.setConfirm(false); await f.get('.remote-rotate').onclick();
+    assert.equal(f.confirmText(), t(language, 'remote.replaceConfirm'));
+    await f.get('.remote-token').onclick();
+  }
+  f.setConfirm(true); await f.get('.remote-rotate').onclick();
+  f.setLanguage('fr'); assert.equal(f.get('.remote-message').textContent, t('fr', 'remote.tokenReplaced'));
+  f.failToken(); await f.get('.remote-token').onclick();
+  f.setLanguage('de'); assert.equal(f.get('.remote-message').textContent, t('de', 'remote.actionFailed', { error: '<synthetic-error>' }));
 });

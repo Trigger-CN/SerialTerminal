@@ -158,3 +158,22 @@ test('language selector offers Japanese once and keeps existing languages', () =
   assert.deepEqual(options.map(option => option.value).sort(), Object.keys(translations).sort());
   assert.equal(options.find(option => option.value === 'ja').textContent, '日本語');
 });
+
+test('Remote Agent has a complete native dictionary and every panel key resolves', () => {
+  const dictionaries = require('../src/common/locales/remote');
+  const source = fs.readFileSync(path.join(root, 'src/remote/panel.js'), 'utf8');
+  const keys = new Set([...source.matchAll(/data-i18n(?:-title|-aria-label)?="remote\.([^"]+)"/g)].map(match => match[1]));
+  for (const match of source.matchAll(/\blabel\('([^']+)'/g)) keys.add(match[1]);
+  for (const [language, dictionary] of Object.entries(dictionaries)) {
+    assert.equal(translations[language].remote, dictionary);
+    assert.deepEqual(Object.keys(dictionary).sort(), Object.keys(dictionaries.en).sort());
+    for (const [key, text] of Object.entries(dictionary)) {
+      assert.equal(typeof text, 'string'); assert(text.trim(), `${language} remote.${key} is empty`);
+      if (language !== 'en' && key !== 'open' && !(language === 'fr' && key === 'local')) {
+        assert.notEqual(text, dictionaries.en[key], `${language} remote.${key} was not translated`);
+      }
+    }
+    for (const key of keys) assert.notEqual(t(language, `remote.${key}`), `remote.${key}`);
+  }
+  assert.deepEqual(Object.keys(dictionaries).sort(), Object.keys(translations).sort());
+});

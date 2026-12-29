@@ -1,8 +1,9 @@
 const { ipcRenderer } = require('electron');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
+let remotePanel;
 window.addEventListener('DOMContentLoaded', () => {
-    require('./src/remote/panel').mountRemotePanel(document.getElementById('remote-agent-panel'), ipcRenderer);
+    remotePanel = require('./src/remote/panel').mountRemotePanel(document.getElementById('remote-agent-panel'), ipcRenderer, tr);
 });
 
 window.addEventListener('error', (event) => {
@@ -7194,6 +7195,7 @@ function applyConfig(config) {
         const translated = tr(el.dataset.i18nAriaLabel);
         if (translated !== el.dataset.i18nAriaLabel) el.setAttribute('aria-label', translated);
     });
+    remotePanel?.refreshLanguage();
     applySearchHistoryConfig(config);
     
     // Restore Serial Settings
