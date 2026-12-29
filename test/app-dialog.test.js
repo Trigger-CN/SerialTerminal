@@ -72,6 +72,73 @@ test('the app shortcut handler cannot operate the underlying terminal while any 
   modal.hide(); run(hasOpenAppDialog, f.document, shortcut); assert.equal(called, 1);
 });
 
+test('shared dialog fades both ways while close cleanup and focus restoration stay immediate', async () => {
+  const f = createDialogDocument({ animated: true }), nodes = f.dialog(), previous = f.document.activeElement;
+  let hidden = 0;
+  const modal = createAppDialog({ root: nodes.root, document: f.document, onHide: () => hidden++ });
+  modal.show();
+  const enter = f.animations[0];
+  assert.deepEqual(enter.frames, [{ opacity: '0' }, { opacity: '1' }]);
+  assert.equal(enter.options.duration, 180);
+  enter.finish(); await Promise.resolve();
+  const pending = modal.hide();
+  assert.equal(modal.isOpen, false); assert.equal(hidden, 1);
+  assert.equal(nodes.root.hidden, false); assert.equal(nodes.root.inert, true);
+  assert.equal(f.document.activeElement, previous);
+  assert.deepEqual(f.animations[1].frames, [{ opacity: '1' }, { opacity: '0' }]);
+  assert.equal(modal.hide(), pending);
+  f.animations[1].finish(); await pending;
+  assert.equal(nodes.root.hidden, true); assert.equal(nodes.root.inert, false);
+  assert.equal(hidden, 1);
+});
+
+test('reopening during fade-out cancels stale hiding and continues from the current opacity', async () => {
+  const f = createDialogDocument({ animated: true }), nodes = f.dialog();
+  const modal = createAppDialog({ root: nodes.root, document: f.document });
+  modal.show(); f.animations[0].finish(); await Promise.resolve();
+  const hiding = modal.hide(), exit = f.animations[1];
+  nodes.root.renderedOpacity = '0.4'; modal.show();
+  assert.equal(exit.cancelled, true); assert.equal(nodes.root.inert, false);
+  assert.deepEqual(f.animations[2].frames, [{ opacity: '0.4' }, { opacity: '1' }]);
+  exit.finish(); await hiding;
+  assert.equal(modal.isOpen, true); assert.equal(nodes.root.hidden, false);
+  f.animations[2].finish(); await Promise.resolve();
+  const final = modal.hide(); f.animations[3].finish(); await final;
+});
+
+test('closing during fade-in cancels entry and fades from the current opacity', async () => {
+  const f = createDialogDocument({ animated: true }), nodes = f.dialog();
+  const modal = createAppDialog({ root: nodes.root, document: f.document });
+  modal.show(); nodes.root.renderedOpacity = '0.3';
+  const pending = modal.hide();
+  assert.equal(f.animations[0].cancelled, true);
+  assert.deepEqual(f.animations[1].frames, [{ opacity: '0.3' }, { opacity: '0' }]);
+  f.animations[1].finish(); await pending; assert.equal(nodes.root.hidden, true);
+});
+
+test('a standalone visible dialog also fades in on its first show', async () => {
+  const f = createDialogDocument({ animated: true }), nodes = f.dialog();
+  nodes.root.hidden = false; nodes.root.classList.remove('hidden');
+  const modal = createAppDialog({ root: nodes.root, document: f.document });
+  modal.show(); assert.equal(f.animations[0].frames[0].opacity, '0');
+  const pending = modal.hide(); f.animations[1].finish(); await pending;
+});
+
+test('an externally cancelled fade still completes hiding instead of leaving an inert overlay', async () => {
+  const f = createDialogDocument({ animated: true }), nodes = f.dialog();
+  const modal = createAppDialog({ root: nodes.root, document: f.document });
+  modal.show();
+  const pending = modal.hide(); f.animations[1].cancel(); await pending;
+  assert.equal(nodes.root.hidden, true); assert.equal(nodes.root.inert, false);
+});
+
+test('reduced motion skips fades and immediately hides the dialog', async () => {
+  const f = createDialogDocument({ animated: true, reducedMotion: true }), nodes = f.dialog();
+  const modal = createAppDialog({ root: nodes.root, document: f.document });
+  modal.show(); await modal.hide();
+  assert.equal(f.animations.length, 0); assert.equal(nodes.root.hidden, true);
+});
+
 test('shared CSS fixes header/footer and gives only body the scrolling space', () => {
   const css = fs.readFileSync(path.join(__dirname, '../src/common/app-dialog.css'), 'utf8');
   assert.match(css, /\.app-dialog-header, \.app-dialog-actions \{ flex: 0 0 auto; \}/);

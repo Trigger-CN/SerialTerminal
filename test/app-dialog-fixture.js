@@ -1,6 +1,6 @@
 'use strict';
 
-function createDialogDocument() {
+function createDialogDocument({ animated = false, reducedMotion = false } = {}) {
   class Element {
     constructor() {
       this.events = new Map(); this.style = {}; this.hidden = false; this.disabled = false;
@@ -22,6 +22,26 @@ function createDialogDocument() {
   }
   const document = new Element();
   document.activeElement = new Element();
+  const animations = [];
+  if (animated) {
+    document.defaultView = {
+      getComputedStyle: node => ({ opacity: node.renderedOpacity || '1' }),
+      matchMedia: () => ({ matches: reducedMotion })
+    };
+    Element.prototype.animate = function (frames, options) {
+      const node = this;
+      node.renderedOpacity = String(frames[0].opacity);
+      let resolve, reject;
+      const finished = new Promise((yes, no) => { resolve = yes; reject = no; });
+      const animation = {
+        frames, options, finished, cancelled: false,
+        finish() { node.renderedOpacity = String(frames.at(-1).opacity); resolve(); },
+        cancel() { this.cancelled = true; delete node.renderedOpacity; reject(new Error('Animation cancelled')); }
+      };
+      animations.push(animation);
+      return animation;
+    };
+  }
   function dialog() {
     const root = new Element(), panel = new Element(), dismiss = new Element(), input = new Element(), cancel = new Element();
     root.hidden = true; root.classes.add('hidden');
@@ -31,7 +51,7 @@ function createDialogDocument() {
     root.querySelectorAll = () => [dismiss];
     return { root, panel, dismiss, input, cancel };
   }
-  return { document, Element, dialog };
+  return { document, Element, dialog, animations };
 }
 
 module.exports = { createDialogDocument };

@@ -10,7 +10,6 @@
     background: rgba(0, 0, 0, 0.58);
     opacity: 1;
     visibility: visible;
-    transition: opacity 0.18s ease, visibility 0.18s ease;
 }
 
 .app-dialog-overlay.hidden, .app-dialog-overlay[hidden] {
@@ -32,11 +31,9 @@
     border: 1px solid var(--border-color, #454545);
     border-radius: 8px;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
-    transition: transform 0.18s ease, opacity 0.18s ease;
 }
 
 .app-dialog:focus { outline: none; }
-.app-dialog-overlay.hidden .app-dialog { transform: scale(0.96); opacity: 0; }
 
 .app-dialog-header, .app-dialog-actions { flex: 0 0 auto; }
 .app-dialog-header {
@@ -95,7 +92,3 @@
 }
 .update-prompt-detail { white-space: pre-wrap; overflow-wrap: anywhere; margin: 12px 0 0; line-height: 1.6; }
 .update-prompt-dialog { width: min(560px, calc(100vw - 32px)); }
-
-@media (prefers-reduced-motion: reduce) {
-    .app-dialog-overlay, .app-dialog { transition: none; }
-}

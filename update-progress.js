@@ -3,7 +3,10 @@
 const { ipcRenderer } = require('electron');
 const { createAppDialog } = require('./src/common/app-dialog');
 const progressDialog = document.getElementById('update-progress-dialog');
-const modal = createAppDialog({ root: progressDialog, document, onClose: () => ipcRenderer.send('close-update-download') });
+const modal = createAppDialog({
+  root: progressDialog, document,
+  onClose: () => modal.hide().then(() => ipcRenderer.send('close-update-download'))
+});
 modal.show();
 
 const statusEl = document.getElementById('status');
