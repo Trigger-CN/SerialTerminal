@@ -33,7 +33,7 @@ function fixture({ highWaterBytes = 1024 * 1024 } = {}) {
     REGISTRY_DEFAULT_GROUP_ID: 'default', resolveSerialGroupId: id => id || 'default',
     serialOutputBuckets: new SerialOutputBuckets({ highWaterBytes }),
     serialOutputFlushScheduled: false, serialOutputFlushTimer: null, lastSerialOutputFlushAt: 0,
-    SERIAL_OUTPUT_FRAME_MS: 1000 / 30, currentBatchReceivedAt: null, currentBatchTimestamp: null,
+    SERIAL_OUTPUT_FRAME_MS: 1000 / 100, currentBatchReceivedAt: null, currentBatchTimestamp: null,
     serialRuntimes: new Map([...groups.keys()].map(id => [id, { term: {} }])),
     getGroupDisplay: () => ({ receiveDisplayMode: 'hex', receiveEncoding: 'utf8', sendEncoding: 'utf8', newlineMode: 'crlf' }),
     getHexFormatter: id => ({ push: (bytes, receivedAt) => hex.push({ id, text: bytes.toString(), receivedAt }) }),

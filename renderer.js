@@ -825,7 +825,7 @@ const serialOutputBuckets = new SerialOutputBuckets({
 let serialOutputFlushScheduled = false;
 let serialOutputFlushTimer = null;
 let lastSerialOutputFlushAt = 0;
-const SERIAL_OUTPUT_MAX_FPS = 30;
+const SERIAL_OUTPUT_MAX_FPS = 100;
 const SERIAL_OUTPUT_FRAME_MS = 1000 / SERIAL_OUTPUT_MAX_FPS;
 
 // ---- 分组数据面 ----------------------------------------------------------

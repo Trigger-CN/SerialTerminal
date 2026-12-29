@@ -369,7 +369,7 @@ test('serial output is rate-limited without waiting for animation frames', () =>
   // 队列改为按 groupId 分桶后，函数签名多了一个带默认值的 groupId。
   // 默认值必须保留：单分组行为要与改造前逐字节一致。
   assert.match(renderer, /function queueSerialOutput\(bytes, groupId = REGISTRY_DEFAULT_GROUP_ID, receivedAt = Date\.now\(\)\)/);
-  assert.match(renderer, /const SERIAL_OUTPUT_MAX_FPS = 30/);
+  assert.match(renderer, /const SERIAL_OUTPUT_MAX_FPS = 100;/);
   assert.match(renderer, /SERIAL_OUTPUT_FRAME_MS - \(performance\.now\(\) - lastSerialOutputFlushAt\)/);
   assert.match(renderer, /serialOutputFlushTimer = setTimeout\(\(\) => \{[\s\S]*?flushSerialOutputQueue\(\);/);
   assert.doesNotMatch(renderer, /requestAnimationFrame\(flushSerialOutputQueue\)/);
