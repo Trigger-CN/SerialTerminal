@@ -1006,7 +1006,8 @@ function scheduleSerialOutputFlush() {
     const delay = Math.max(0, SERIAL_OUTPUT_FRAME_MS - (performance.now() - lastSerialOutputFlushAt));
     serialOutputFlushTimer = setTimeout(() => {
         serialOutputFlushTimer = null;
-        requestAnimationFrame(flushSerialOutputQueue);
+        // 接收派发还负责快捷指令触发，不能等待最小化后可能暂停的动画帧。
+        flushSerialOutputQueue();
     }, delay);
 }
 

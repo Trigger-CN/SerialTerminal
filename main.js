@@ -1461,7 +1461,9 @@ function createWindow() {
     autoHideMenuBar: true, // Hide the menu bar
     webPreferences: {
       nodeIntegration: true,
-      contextIsolation: false
+      contextIsolation: false,
+      // 接收触发和定时发送由此窗口调度，最小化后仍需继续运行。
+      backgroundThrottling: false
     }
   });
   const mainWebContentsId = mainWindow.webContents.id;

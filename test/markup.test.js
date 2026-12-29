@@ -363,7 +363,7 @@ test('sending text can auto-scroll the main terminal to the bottom', () => {
 });
 
 
-test('serial output is batched per animation frame before terminal rendering', () => {
+test('serial output is rate-limited without waiting for animation frames', () => {
   const renderer = fs.readFileSync(path.join(root, 'renderer.js'), 'utf8');
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
   // 队列改为按 groupId 分桶后，函数签名多了一个带默认值的 groupId。
@@ -371,7 +371,8 @@ test('serial output is batched per animation frame before terminal rendering', (
   assert.match(renderer, /function queueSerialOutput\(bytes, groupId = REGISTRY_DEFAULT_GROUP_ID, receivedAt = Date\.now\(\)\)/);
   assert.match(renderer, /const SERIAL_OUTPUT_MAX_FPS = 30/);
   assert.match(renderer, /SERIAL_OUTPUT_FRAME_MS - \(performance\.now\(\) - lastSerialOutputFlushAt\)/);
-  assert.match(renderer, /setTimeout\(\(\) => \{[\s\S]*requestAnimationFrame\(flushSerialOutputQueue\)/);
+  assert.match(renderer, /serialOutputFlushTimer = setTimeout\(\(\) => \{[\s\S]*?flushSerialOutputQueue\(\);/);
+  assert.doesNotMatch(renderer, /requestAnimationFrame\(flushSerialOutputQueue\)/);
   // 分桶层自己负责每桶的 Buffer.concat；这里断言渲染层消费的是 drain() 的批次，
   // 且**不再**把整个队列一次 concat —— 那样就把两个分组的字节拼成一批了。
   assert.match(renderer, /for \(const batch of serialOutputBuckets\.drain\(\)\) \{[\s\S]*?dispatchSerialBatch\(batch\.groupId, batch\.buffer\.subarray\(offset, offset \+ byteLength\), receivedAt\);/);
