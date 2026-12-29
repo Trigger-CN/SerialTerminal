@@ -15,6 +15,7 @@ const channelEl = document.getElementById('channel');
 const progressFill = document.getElementById('progress-fill');
 const installBtn = document.getElementById('install-btn');
 const cancelBtn = document.getElementById('cancel-btn');
+const hideBtn = document.getElementById('hide-btn');
 const manualDownloadHintEl = document.getElementById('manual-download-hint');
 const manualDownloadLinkEl = document.getElementById('manual-download-link');
 let strings = {};
@@ -47,6 +48,7 @@ ipcRenderer.on('update-download-init', (event, data = {}) => {
         : '';
     installBtn.textContent = data.installAndRestart || 'Install and Restart';
     cancelBtn.textContent = data.cancel || 'Cancel';
+    hideBtn.textContent = data.hide || 'Hide window';
     manualDownloadHintEl.textContent = data.manualDownloadHint || 'If the download fails or is slow, download it manually:';
     manualDownloadLinkEl.textContent = data.manualDownload || 'Download EXE';
     manualDownloadLinkEl.onclick = event => {
@@ -77,6 +79,7 @@ ipcRenderer.on('update-download-status', (event, { status, data } = {}) => {
     }
 });
 
+hideBtn.onclick = () => ipcRenderer.send('hide-update-download');
 installBtn.onclick = () => ipcRenderer.send('quit-and-install');
 cancelBtn.onclick = () => {
     cancelBtn.disabled = true;

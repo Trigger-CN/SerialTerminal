@@ -781,6 +781,17 @@
             </footer>
         </section>
     </div>
+    <button id="update-download-launcher" class="update-download-launcher" type="button" hidden aria-label="Show update download">
+        <svg class="update-download-ring" viewBox="0 0 56 56" aria-hidden="true">
+            <circle class="update-download-ring-track" cx="28" cy="28" r="24" />
+            <circle id="update-download-ring-progress" cx="28" cy="28" r="24" pathLength="100" />
+        </svg>
+        <svg class="update-download-symbol" viewBox="0 0 24 24" aria-hidden="true">
+            <path class="update-download-arrow" d="M12 3v12m-5-5 5 5 5-5" />
+            <path class="update-download-tray" d="M4 16v4h16v-4" />
+            <path class="update-download-check" d="m5 12 4 4 10-10" />
+        </svg>
+    </button>
     
     <script src="renderer.js"></script>
 </body>

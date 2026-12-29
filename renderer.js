@@ -178,6 +178,7 @@ const SUPPORTED_ENCODINGS = new Set(['utf8', 'ascii', 'gbk']);
 
 let currentConfig = null;
 let currentLanguage = 'en';
+let updateDownloadLauncher = null;
 let isApplyingConfig = false;
 // 这四个参数曾经是模块级全局值，P4 起改为“每个串口分组一份”。
 // 保留这四个 `let` 只作为**默认分组的缓存**，目的是不改变现有 30+ 处读取点的写法；
@@ -7189,6 +7190,7 @@ function applyConfig(config) {
         if (translated !== el.dataset.i18nAriaLabel) el.setAttribute('aria-label', translated);
     });
     remotePanel?.refreshLanguage();
+    updateDownloadLauncher?.refreshLanguage();
     applySearchHistoryConfig(config);
     
     // Restore Serial Settings
@@ -10355,4 +10357,5 @@ const logCodecPanel = createLogCodecPanel({
 document.getElementById('log-codec-configure').addEventListener('click', () => logCodecPanel.open(activeGroupId));
 document.addEventListener('log-codec-group-changed', event => logCodecPanel.refresh(event.detail));
 require('./src/common/update-prompt').mountUpdatePrompt({ document, ipcRenderer });
+updateDownloadLauncher = require('./src/common/update-download-launcher').mountUpdateDownloadLauncher({ document, ipcRenderer, tr });
 logCodecPanel.refresh(activeGroupId);

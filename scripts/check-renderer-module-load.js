@@ -114,6 +114,7 @@ const windowObject = {
 };
 
 const documentObject = {
+  defaultView: windowObject,
   documentElement: makeElement('html'),
   body: makeElement('body'),
   head: makeElement('head'),

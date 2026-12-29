@@ -888,6 +888,10 @@ for (const [language, values] of Object.entries(require('./locales/remote'))) {
   translations[language].remote = values;
 }
 
+for (const [language, values] of Object.entries(require('./locales/update-download'))) {
+  translations[language].updateDownload = values;
+}
+
 // 默认语言：未显式配置或配置了未知语言时使用简体中文。
 // 保持为单一常量，避免主进程与渲染进程各自硬编码兜底值。
 const DEFAULT_LANGUAGE = 'zh-CN';

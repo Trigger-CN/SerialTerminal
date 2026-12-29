@@ -1316,7 +1316,7 @@ test('automatic update checks every two hours and reminds every eight hours', ()
   assert.match(renderer, /ipcRenderer\.on\('scheduled-update-available'/);
   assert.match(renderer, /setTimeout\(hideScheduledUpdateToast, 5000\)/);
   assert.match(renderer, /createMaterialIcon\('close'\)/);
-  assert.match(styles, /\.scheduled-update-toast\s*\{[^}]*position:\s*fixed;[^}]*right:\s*16px;[^}]*bottom:\s*16px;/s);
+  assert.match(styles, /\.scheduled-update-toast\s*\{[^}]*position:\s*fixed;[^}]*right:\s*16px;[^}]*bottom:\s*calc\(var\(--update-download-bottom, 16px\) \+ var\(--update-download-toast-offset, 0px\)\);/s);
   assert.match(main, /lastUpdatePromptVersion: ''/);
   assert.match(main, /lastUpdatePromptAt: 0/);
   assert.match(main, /if \(updateCheckTimer\) clearInterval\(updateCheckTimer\)/);

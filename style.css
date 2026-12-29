@@ -1063,10 +1063,47 @@ html.custom-titlebar .window-titlebar {
     animation: quick-send-toast-out 160ms ease-in forwards;
 }
 
+.update-download-launcher {
+    position: fixed;
+    right: 16px;
+    bottom: var(--update-download-bottom, 16px);
+    z-index: 900;
+    width: 56px;
+    height: 56px;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 50%;
+    background: var(--bg-secondary);
+    color: var(--accent-hover);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    cursor: pointer;
+}
+.update-download-launcher[hidden] { display: none; }
+.update-download-launcher:hover { background: var(--bg-tertiary); }
+.update-download-launcher:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 3px; }
+.update-download-ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.update-download-ring circle { fill: none; stroke-width: 3; }
+.update-download-ring-track { stroke: var(--border-color); }
+#update-download-ring-progress { stroke: currentColor; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 160ms linear; }
+.update-download-symbol { position: absolute; width: 24px; height: 24px; left: 15px; top: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.update-download-arrow { animation: update-download-bounce 1.2s ease-in-out infinite; }
+.update-download-check { display: none; }
+.update-download-launcher.is-complete .update-download-arrow,
+.update-download-launcher.is-complete .update-download-tray { display: none; animation: none; }
+.update-download-launcher.is-complete .update-download-check { display: initial; }
+@keyframes update-download-bounce {
+    0%, 100% { transform: translateY(-2px); opacity: 0.65; }
+    50% { transform: translateY(2px); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .update-download-arrow { animation: none; }
+    #update-download-ring-progress { transition: none; }
+}
+
 .scheduled-update-toast {
     position: fixed;
     right: 16px;
-    bottom: 16px;
+    bottom: calc(var(--update-download-bottom, 16px) + var(--update-download-toast-offset, 0px));
     z-index: 1600;
     display: flex;
     align-items: flex-start;

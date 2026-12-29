@@ -1576,7 +1576,23 @@ function createPrefsWindow(focusTab = null) {
   });
 }
 
+function getUpdateDownloadState() {
+  const window = updateDownloadWindow;
+  return {
+    phase: updatePromptState.phase,
+    percent: updatePromptState.phase === 'downloaded' ? 100 : (updatePromptState.latestProgress?.percent || 0),
+    windowVisible: Boolean(window && !window.isDestroyed() && window.isVisible() && !window.isMinimized())
+  };
+}
+
+function broadcastUpdateDownloadState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update-download-state', getUpdateDownloadState());
+  }
+}
+
 function sendUpdateDownloadStatus(status, data) {
+  broadcastUpdateDownloadState();
   if (updateDownloadWindow && !updateDownloadWindow.isDestroyed()) {
     if (status === 'error' || status === 'cancelled') updateDownloadWindow.setClosable(true);
     updateDownloadWindow.webContents.send('update-download-status', { status, data });
@@ -1789,6 +1805,8 @@ function withUpdateChannel(info) {
 
 function createUpdateDownloadWindow(info) {
   if (updateDownloadWindow && !updateDownloadWindow.isDestroyed()) {
+    if (updateDownloadWindow.isMinimized()) updateDownloadWindow.restore();
+    updateDownloadWindow.show();
     updateDownloadWindow.focus();
     return;
   }
@@ -1815,9 +1833,14 @@ function createUpdateDownloadWindow(info) {
     }
   });
 
-  updateDownloadWindow.loadFile('update-progress.html');
-  updateDownloadWindow.webContents.once('did-finish-load', () => {
-    updateDownloadWindow?.webContents.send('update-download-init', {
+  const downloadWindow = updateDownloadWindow;
+  for (const event of ['show', 'hide', 'minimize', 'restore']) {
+    downloadWindow.on(event, broadcastUpdateDownloadState);
+  }
+  downloadWindow.loadFile('update-progress.html');
+  downloadWindow.webContents.once('did-finish-load', () => {
+    if (downloadWindow.isDestroyed()) return;
+    downloadWindow.webContents.send('update-download-init', {
       version: info?.version || '',
       title: tr('updateDialog.softwareUpdateTitle'),
       close: tr('main.close'),
@@ -1831,6 +1854,7 @@ function createUpdateDownloadWindow(info) {
       updateChannelLabel: tr('updateDialog.updateChannel'),
       updateChannel: info?.updateChannel || getUpdateChannel(activeUpdateMetadataUrl, info, process.platform, UPDATE_PACKAGE_TYPE),
       cancel: tr('prefs.cancelDownload'),
+      hide: tr('updateDownload.hide'),
       cancelled: tr('prefs.downloadCancelled')
     });
     if (updatePromptState.phase === 'downloaded') {
@@ -1841,7 +1865,9 @@ function createUpdateDownloadWindow(info) {
   });
   updateDownloadWindow.on('closed', () => {
     updateDownloadWindow = null;
+    broadcastUpdateDownloadState();
   });
+  broadcastUpdateDownloadState();
 }
 
 function getReleaseUrl() {
@@ -2065,6 +2091,7 @@ function beginUpdateDownload() {
   updatePromptState.phase = 'downloading';
   const token = new CancellationToken();
   updateDownloadToken = token;
+  broadcastUpdateDownloadState();
 
   downloadUpdateWithFallback(token).catch(error => {
     if (!token.cancelled) {
@@ -3010,10 +3037,10 @@ autoUpdater.on('update-not-available', (info) => {
 
 autoUpdater.on('error', (err) => {
   if (updateFeedFallbackActive || updateDownloadFallbackActive) return;
-  sendUpdateStatusToPrefs('error', err.message);
-  sendUpdateDownloadStatus('error', err.message);
   updatePromptState.phase = updatePromptState.latestInfo ? 'available' : 'idle';
   updatePromptState.checkSource = null;
+  sendUpdateStatusToPrefs('error', err.message);
+  sendUpdateDownloadStatus('error', err.message);
 });
 
 autoUpdater.on('download-progress', (progressObj) => {
@@ -3042,6 +3069,22 @@ ipcMain.on('cancel-update-download', event => {
 ipcMain.on('close-update-download', event => {
   if (BrowserWindow.fromWebContents(event.sender) !== updateDownloadWindow) return;
   closeUpdateDownloadWindow();
+});
+
+ipcMain.on('hide-update-download', event => {
+  if (!updateDownloadWindow || BrowserWindow.fromWebContents(event.sender) !== updateDownloadWindow) return;
+  updateDownloadWindow.hide();
+});
+
+ipcMain.handle('get-update-download-state', event => {
+  if (!mainWindow || BrowserWindow.fromWebContents(event.sender) !== mainWindow) return null;
+  return getUpdateDownloadState();
+});
+
+ipcMain.on('show-update-download', event => {
+  if (!mainWindow || BrowserWindow.fromWebContents(event.sender) !== mainWindow) return;
+  if (updatePromptState.phase !== 'downloading' && updatePromptState.phase !== 'downloaded') return;
+  createUpdateDownloadWindow(updatePromptState.latestInfo);
 });
 
 ipcMain.on('check-for-updates', () => {
