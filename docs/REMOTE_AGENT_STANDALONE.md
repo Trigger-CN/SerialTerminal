@@ -7,7 +7,7 @@
 
 两者均将 **Node.js v22.24.0** 和当前 CLI/MCP 客户端嵌入一个可执行文件，目标机器**不需要安装 Node.js、npm、Electron、Python 或项目依赖**。这是 Node SEA 单文件应用，不是将 JavaScript 改写成机器码；仍依赖操作系统的标准运行库。Linux 使用 glibc 版官方运行时，要求内核 >=4.18、glibc >=2.28、libstdc++ >=6.0.25（GLIBCXX_3.4.25），不适用于 ARM 或 Alpine/musl。Windows 的凭据文件权限设置/校验使用系统 PowerShell。
 
-B 上的 SerialTerminal 必须保持运行并启用相应 Remote Agent 权限。st 仍只是 API 客户端，SSH 隧道及 B 应用**不包含在 st 中**；新版 B 的 Remote Agent 窗口可用密码/私钥建立动态反向隧道，并显示实际端口及可复制 setup/check 命令，无需用户规划端口或额外服务器daemon。此界面增量未发布，旧v0.5.0桌面包不含。st 不安装服务、不修改 SSH/防火墙、不自动启用 B API。两平台文件不通用。
+B 上的 SerialTerminal 必须保持运行并启用相应 Remote Agent 权限。st 仍只是 API 客户端，SSH 隧道及 B 应用**不包含在 st 中**；新版 B 的 Remote Agent 窗口可用密码/私钥建立动态反向隧道，并显示实际端口及可复制 setup/check 命令，无需用户规划端口或额外服务器daemon。此界面需要v0.5.1或以后版本的桌面应用，旧v0.5.0桌面包不含。st 不安装服务、不修改 SSH/防火墙、不自动启用 B API。两平台文件不通用。
 
 构建使用官方 SEA（当前为实验性打包机制）及固定 postject 版本，关闭跨平台不兼容的快照/代码缓存。产物没有代码签名，不应把 Node 原版签名视为修改后应用的签名。下载并执行前核对交付渠道、SHA256 和 `BUILD.json`。校验值用于完整性核对，不代替可信来源。构建不会自动证明运行验收；本次实际验证范围见另附验证说明，**Linux 交叉产物未在构建机执行**。
 

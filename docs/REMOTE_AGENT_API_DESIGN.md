@@ -681,7 +681,7 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 ## 14. 已决策与待完成项
 
-已决策并落地：单一串口所有者、API + 独立CLI/MCP、桌面管理动态SSH反向隧道（兼容手动）+ 回环HTTP、有界历史、租约仲裁、异步操作与有界去重；不承诺设备exactly-once。A源码方式要求Node>=22.12，另提供内嵌运行时的独立st；MCP固定2025-06-18；B使用safeStorage与本地授权面板。S9已提供固定获批组端口的有限manage和只读serial_capture，不包含任意端口/解码管理。本次SSH界面未发布，v0.5.0桌面包不包含此增量。
+已决策并落地：单一串口所有者、API + 独立CLI/MCP、桌面管理动态SSH反向隧道（兼容手动）+ 回环HTTP、有界历史、租约仲裁、异步操作与有界去重；不承诺设备exactly-once。A源码方式要求Node>=22.12，另提供内嵌运行时的独立st；MCP固定2025-06-18；B使用safeStorage与本地授权面板。S9已提供固定获批组端口的有限manage和只读serial_capture，不包含任意端口/解码管理。本次SSH界面需要v0.5.1或以后版本的桌面应用，v0.5.0桌面包不包含此增量。
 
 待完成内容分开跟踪：
 
