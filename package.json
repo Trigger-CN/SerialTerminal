@@ -6,7 +6,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node scripts/run-tests.js",
-    "rebuild": "electron-rebuild -f -w serialport,node-pty && node scripts/prepare-node-pty.js",
+    "rebuild": "electron-rebuild -f --only bindings-cpp,node-pty && node scripts/prepare-node-pty.js",
     "dist:cli": "node scripts/package-cli.js",
     "dist:st": "node scripts/package-st.js",
     "dist": "electron-builder -c.npmRebuild=false --publish never",

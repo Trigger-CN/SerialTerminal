@@ -23,6 +23,21 @@ test('release builds use a supported Windows toolchain', () => {
   assert.match(workflow, /path: SerialTerminal-Setup-\$VERSION\.exe/);
 });
 
+test('native rebuild is limited to serial bindings and PTY after scripts-disabled install', async () => {
+  assert.equal(packageJson.scripts.rebuild,
+    'electron-rebuild -f --only bindings-cpp,node-pty && node scripts/prepare-node-pty.js');
+
+  // --only matches directory basenames: serialport itself has no binding.gyp.
+  const { ModuleWalker } = require('@electron/rebuild/lib/module-walker');
+  const root = path.join(__dirname, '..');
+  const modules = packageJson.scripts.rebuild.match(/--only ([^ ]+)/)[1].split(',');
+  const walker = new ModuleWalker(root, undefined, ['prod', 'optional'], new Set(), modules);
+  await walker.walkModules();
+  for (const directory of await walker.nodeModulesPaths) await walker.findAllModulesIn(directory);
+  const nativeModules = walker.modulesToRebuild.filter(directory => fs.existsSync(path.join(directory, 'binding.gyp')));
+  assert.deepEqual(nativeModules.map(directory => path.basename(directory)).sort(), ['bindings-cpp', 'node-pty']);
+});
+
 test('test script discovers files consistently across platforms', () => {
   const testRunner = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'run-tests.js'), 'utf8');
 
