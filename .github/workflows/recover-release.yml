@@ -107,6 +107,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: |
+          CLI_FILES=()
+          if compgen -G 'dist/serialterminal-st-*.tar.gz' > /dev/null; then
+            CLI_FILES=(dist/serialterminal-st-*.tar.gz dist/serialterminal-st-*.tar.gz.sha256 dist/ST_CLI_MCP_USAGE.md)
+          fi
           node scripts/validate-github-release.js \
             --owner "${GITHUB_REPOSITORY_OWNER}" \
             --repo "${GITHUB_REPOSITORY#*/}" \
@@ -118,7 +122,8 @@ jobs:
               dist/*.AppImage \
               dist/*.deb \
               dist/latest.yml \
-              dist/latest-linux.yml
+              dist/latest-linux.yml \
+              "${CLI_FILES[@]}"
       - name: Configure Gitee SSH
         shell: bash
         env:

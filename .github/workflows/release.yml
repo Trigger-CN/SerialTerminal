@@ -9,6 +9,12 @@ permissions:
   contents: write
 
 jobs:
+  st-packages:
+    uses: ./.github/workflows/st-build.yml
+    with:
+      source_ref: ${{ github.sha }}
+      release_tag: ${{ github.ref_name }}
+
   build:
     strategy:
       fail-fast: false
@@ -88,7 +94,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [build, st-packages]
     runs-on: ubuntu-latest
     concurrency:
       group: serialterminal-release-publish
@@ -131,6 +137,9 @@ jobs:
               dist/*.AppImage \
               dist/*.deb \
               dist/latest.yml \
+              dist/serialterminal-st-*.tar.gz \
+              dist/serialterminal-st-*.tar.gz.sha256 \
+              dist/ST_CLI_MCP_USAGE.md \
               dist/latest-linux.yml
       - name: Generate release notes
         shell: bash
@@ -156,6 +165,7 @@ jobs:
             COS_ROOT='https://tst-update-package-1316411824.cos.ap-hongkong.myqcloud.com/releases'
             printf '%s\n' "- Windows: [installer]($COS_ROOT/$CURRENT_TAG/SerialTerminal-Setup-$VERSION.exe)"
             printf '%s\n' "- Linux: Download the AppImage or deb package from this GitHub Release."
+            printf '%s\n' '- CLI/MCP: Download serialterminal-st-*.tar.gz, matching SHA256 and ST_CLI_MCP_USAGE.md from this GitHub Release only (not Gitee/COS or the desktop updater).'
           } > release-notes.md
           cat release-notes.md
       - uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228
@@ -167,6 +177,9 @@ jobs:
             dist/*.deb
             dist/latest.yml
             dist/latest-linux.yml
+            dist/serialterminal-st-*.tar.gz
+            dist/serialterminal-st-*.tar.gz.sha256
+            dist/ST_CLI_MCP_USAGE.md
           fail_on_unmatched_files: true
           body_path: release-notes.md
           draft: true
@@ -218,6 +231,9 @@ jobs:
               dist/*.AppImage \
               dist/*.deb \
               dist/latest.yml \
+              dist/serialterminal-st-*.tar.gz \
+              dist/serialterminal-st-*.tar.gz.sha256 \
+              dist/ST_CLI_MCP_USAGE.md \
               dist/latest-linux.yml
       - name: Configure Gitee SSH
         shell: bash

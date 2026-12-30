@@ -1,0 +1,123 @@
+name: ST Build
+
+on:
+  workflow_call:
+    inputs:
+      source_ref:
+        type: string
+        required: true
+      release_tag:
+        type: string
+        default: ''
+    outputs:
+      version:
+        value: ${{ jobs.build.outputs.version }}
+      revision:
+        value: ${{ jobs.build.outputs.revision }}
+
+permissions:
+  contents: read
+
+# Keep source bytes identical for Linux builds and Windows provenance checks.
+env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      revision: ${{ steps.version.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.24.0
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - name: Resolve st package version and source
+        id: version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+          const { packageVersion, versionFromTag } = require('./scripts/package-st');
+          const { parseReleaseTag } = require('./scripts/validate-release-tag');
+          const tag = process.env.RELEASE_TAG;
+          const version = !tag ? packageVersion() : tag.startsWith('st-v')
+            ? versionFromTag(tag) : packageVersion(parseReleaseTag(tag).version);
+          const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nrevision=${revision}\n`);
+          NODE
+      - run: npm ci --ignore-scripts
+      - name: Test st source clients and packaging
+        run: node --test test/cli-*.test.js test/remote-*.test.js test/st-*.test.js
+      - name: Download pinned official runtimes
+        run: node scripts/download-st-runtimes.js dist/st-runtimes
+      - name: Build Windows and Linux standalone st
+        env:
+          ST_VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/package-st.js --runtime-dir dist/st-runtimes --out dist/st-github --version "$ST_VERSION"
+      - name: Verify st archives and provenance
+        env:
+          ST_VERSION: ${{ steps.version.outputs.version }}
+          ST_REVISION: ${{ steps.version.outputs.revision }}
+        run: node scripts/verify-st-package.js dist/st-github "$ST_VERSION" "$ST_REVISION"
+      - name: Include source-matched CLI guide
+        run: cp ST_CLI_MCP_USAGE.md dist/st-github/ST_CLI_MCP_USAGE.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: st-packages
+          path: |
+            dist/st-github/serialterminal-st-*.tar.gz
+            dist/st-github/serialterminal-st-*.tar.gz.sha256
+            dist/st-github/ST_CLI_MCP_USAGE.md
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      ST_VERSION: ${{ needs.build.outputs.version }}
+      ST_REVISION: ${{ needs.build.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.build.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.24.0
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: st-packages
+          path: dist/st-github
+      - name: Verify and extract the native executable
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { verifyPackages, extractExecutable } = require('./scripts/verify-st-package');
+          const platform = process.platform === 'win32' ? 'win-x64' : 'linux-x64';
+          const result = verifyPackages('dist/st-github', process.env.ST_VERSION, process.env.ST_REVISION).find(item => item.platform === platform);
+          const executable = extractExecutable(result, 'dist/st-native');
+          fs.appendFileSync(process.env.GITHUB_ENV, `ST_EXECUTABLE=${executable}\n`);
+          NODE
+      - name: Test extracted st CLI and stdio MCP without Node on PATH
+        run: node --test test/st-standalone.test.js

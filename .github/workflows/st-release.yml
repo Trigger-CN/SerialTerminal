@@ -5,7 +5,7 @@ on:
     branches: [main]
     tags: ['st-v*']
     paths:
-      - '.github/workflows/st-release.yml'
+      - '.github/workflows/st-*.yml'
       - 'cli/**'
       - 'src/remote/**'
       - 'src/serial/**'
@@ -20,7 +20,7 @@ on:
       - 'LICENSE'
   pull_request:
     paths:
-      - '.github/workflows/st-release.yml'
+      - '.github/workflows/st-*.yml'
       - 'cli/**'
       - 'src/remote/**'
       - 'src/serial/**'
@@ -38,119 +38,32 @@ on:
 permissions:
   contents: read
 
-# Keep source bytes identical for Linux builds and Windows provenance checks.
-env:
-  GIT_CONFIG_COUNT: '1'
-  GIT_CONFIG_KEY_0: core.autocrlf
-  GIT_CONFIG_VALUE_0: 'false'
-
 concurrency:
   group: st-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/st-v') }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  build:
-    runs-on: ubuntu-22.04
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22.24.0
-          cache: npm
-          registry-url: https://registry.npmjs.org
-      - name: Resolve st package version
-        id: version
-        shell: bash
-        run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const { packageVersion, versionFromTag } = require('./scripts/package-st');
-          const version = process.env.GITHUB_REF.startsWith('refs/tags/')
-            ? versionFromTag(process.env.GITHUB_REF_NAME) : packageVersion();
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
-          NODE
-      - run: npm ci --ignore-scripts
-      - name: Test st source clients and packaging
-        run: node --test test/cli-*.test.js test/remote-*.test.js test/st-*.test.js
-      - name: Download pinned official runtimes
-        run: node scripts/download-st-runtimes.js dist/st-runtimes
-      - name: Build Windows and Linux standalone st
-        env:
-          ST_VERSION: ${{ steps.version.outputs.version }}
-        run: node scripts/package-st.js --runtime-dir dist/st-runtimes --out dist/st-github --version "$ST_VERSION"
-      - name: Verify st archives and provenance
-        env:
-          ST_VERSION: ${{ steps.version.outputs.version }}
-        run: node scripts/verify-st-package.js dist/st-github "$ST_VERSION" "$GITHUB_SHA"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: st-packages
-          path: |
-            dist/st-github/serialterminal-st-*.tar.gz
-            dist/st-github/serialterminal-st-*.tar.gz.sha256
-          if-no-files-found: error
-          retention-days: 14
-
-  verify:
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, windows-2022]
-    runs-on: ${{ matrix.os }}
-    env:
-      ST_VERSION: ${{ needs.build.outputs.version }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22.24.0
-          cache: npm
-          registry-url: https://registry.npmjs.org
-      - run: npm ci --ignore-scripts
-      - uses: actions/download-artifact@v4
-        with:
-          name: st-packages
-          path: dist/st-github
-      - name: Verify and extract the native executable
-        shell: bash
-        run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const { verifyPackages, extractExecutable } = require('./scripts/verify-st-package');
-          const platform = process.platform === 'win32' ? 'win-x64' : 'linux-x64';
-          const result = verifyPackages('dist/st-github', process.env.ST_VERSION, process.env.GITHUB_SHA).find(item => item.platform === platform);
-          const executable = extractExecutable(result, 'dist/st-native');
-          fs.appendFileSync(process.env.GITHUB_ENV, `ST_EXECUTABLE=${executable}\n`);
-          NODE
-      - name: Test extracted st CLI and stdio MCP without Node on PATH
-        run: node --test test/st-standalone.test.js
+  packages:
+    uses: ./.github/workflows/st-build.yml
+    with:
+      source_ref: ${{ github.sha }}
+      release_tag: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
 
   publish:
-    needs: [build, verify]
+    needs: packages
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/st-v')
     runs-on: ubuntu-22.04
     permissions:
       contents: write
-    env:
-      ST_VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22.24.0
       - uses: actions/download-artifact@v4
         with:
           name: st-packages
           path: dist/st-github
-      - name: Verify release assets
-        run: node scripts/verify-st-package.js dist/st-github "$ST_VERSION" "$GITHUB_SHA"
       - name: Prepare GitHub-only download instructions
         shell: bash
         run: |
-          cp ST_CLI_MCP_USAGE.md dist/st-github/ST_CLI_MCP_USAGE.md
           cat > st-release-notes.md <<'NOTES'
           Standalone st CLI and local stdio MCP client; Node runtime included.
 
@@ -162,7 +75,7 @@ jobs:
           NOTES
       - uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228
         with:
-          name: st CLI MCP ${{ needs.build.outputs.version }}
+          name: st CLI MCP ${{ needs.packages.outputs.version }}
           tag_name: ${{ github.ref_name }}
           files: |
             dist/st-github/serialterminal-st-*.tar.gz
@@ -171,7 +84,7 @@ jobs:
           body_path: st-release-notes.md
           fail_on_unmatched_files: true
           overwrite_files: false
-          prerelease: ${{ contains(needs.build.outputs.version, '-') }}
+          prerelease: ${{ contains(needs.packages.outputs.version, '-') }}
           make_latest: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -36,36 +36,50 @@ test('st tag/version selection is independent of desktop tags and renders matchi
   assert(!guide.includes('serialterminal-st-0.1.2-text.1-'));
 });
 
-test('st workflow publishes only tag pushes to a separate GitHub Release after both platform tests', () => {
-  const source = fs.readFileSync(path.join(ROOT, '.github/workflows/st-release.yml'), 'utf8');
-  const workflow = yaml.load(source), { build, verify, publish } = workflow.jobs;
+test('desktop and standalone releases share read-only CLI builds and both native verification jobs', () => {
+  const read = file => fs.readFileSync(path.join(ROOT, '.github/workflows', file), 'utf8');
+  const source = read('st-release.yml'), workflow = yaml.load(source);
+  const shared = yaml.load(read('st-build.yml')), { build, verify } = shared.jobs;
+  const { packages, publish } = workflow.jobs;
   assert.deepEqual(workflow.on.push.tags, ['st-v*']);
   assert.deepEqual(workflow.on.push.branches, ['main']);
   assert(workflow.on.pull_request); assert(Object.hasOwn(workflow.on, 'workflow_dispatch'));
   assert.equal(workflow.permissions.contents, 'read'); assert.equal(publish.permissions.contents, 'write');
-  assert.equal(workflow.env.GIT_CONFIG_KEY_0, 'core.autocrlf'); assert.equal(workflow.env.GIT_CONFIG_VALUE_0, 'false');
+  assert.equal(packages.uses, './.github/workflows/st-build.yml');
+  assert.equal(shared.permissions.contents, 'read'); assert(shared.on.workflow_call);
+  assert.equal(shared.env.GIT_CONFIG_KEY_0, 'core.autocrlf'); assert.equal(shared.env.GIT_CONFIG_VALUE_0, 'false');
   assert.match(publish.if, /github.event_name == 'push'/); assert.match(publish.if, /refs\/tags\/st-v/);
-  assert.deepEqual(publish.needs, ['build', 'verify']); assert.equal(verify.needs, 'build');
+  assert.equal(publish.needs, 'packages'); assert.equal(verify.needs, 'build');
   assert.deepEqual(verify.strategy.matrix.os, ['ubuntu-22.04', 'windows-2022']);
   assert(build.steps.some(step => step.run?.includes('download-st-runtimes.js')));
   assert(build.steps.some(step => step.run?.includes('verify-st-package.js')));
-  assert(verify.steps.some(step => step.run?.includes('ST_EXECUTABLE=')));
+  assert(build.steps.some(step => step.run?.includes('parseReleaseTag(tag).version')));
+  assert(verify.steps.some(step => step.run?.includes('process.env.ST_REVISION')));
   assert(verify.steps.some(step => step.run === 'node --test test/st-standalone.test.js'));
   const upload = build.steps.find(step => step.uses === 'actions/upload-artifact@v4');
   assert.equal(upload.with.name, 'st-packages'); assert.equal(upload.with['if-no-files-found'], 'error');
   assert(!upload.with.path.includes('**')); assert(!upload.with.path.includes('.exe'));
+  assert(upload.with.path.includes('ST_CLI_MCP_USAGE.md'));
   const release = publish.steps.find(step => step.uses?.startsWith('softprops/action-gh-release@'));
   assert.equal(release.with.overwrite_files, false); assert.equal(release.with.make_latest, false);
-  assert(!release.with.files.includes('**')); assert(release.with.files.includes('ST_CLI_MCP_USAGE.md'));
-  assert.doesNotMatch(source, /COS_SECRET|GITEE_|publish-cos|publish-gitee|mirror-github|git push|pull_request_target/);
-  for (const job of [build, verify]) assert(job.steps.some(step => step.run === 'npm ci --ignore-scripts'));
-  for (const job of [build, verify, publish]) assert(job.steps.some(step => step.uses === 'actions/setup-node@v6' && step.with['node-version'] === '22.24.0'));
-  const desktop = yaml.load(fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8'));
+  assert(release.with.files.includes('ST_CLI_MCP_USAGE.md'));
+  assert.doesNotMatch(source + read('st-build.yml'), /COS_SECRET|GITEE_|publish-cos|publish-gitee|mirror-github|git push|pull_request_target/);
+  for (const job of [build, verify]) {
+    assert(job.steps.some(step => step.run === 'npm ci --ignore-scripts'));
+    assert(job.steps.some(step => step.uses === 'actions/setup-node@v6' && step.with['node-version'] === '22.24.0'));
+    assert.equal(job.steps.find(step => step.uses === 'actions/checkout@v6').with['persist-credentials'], false);
+  }
+  const desktop = yaml.load(read('release.yml'));
   assert.deepEqual(desktop.on.push.tags, ['v*']); assert(!'st-v1.2.3'.startsWith('v'));
+  assert.equal(desktop.jobs['st-packages'].uses, packages.uses);
+  assert.deepEqual(desktop.jobs.publish.needs, ['build', 'st-packages']);
+  const desktopRelease = desktop.jobs.publish.steps.find(step => step.uses?.startsWith('softprops/action-gh-release@'));
+  for (const name of ['serialterminal-st-*.tar.gz', 'serialterminal-st-*.tar.gz.sha256', 'ST_CLI_MCP_USAGE.md']) assert(desktopRelease.with.files.includes(name));
+  for (const step of desktop.jobs.publish.steps.filter(step => step.run?.includes('validate-github-release.js'))) assert(step.run.includes('serialterminal-st-*.tar.gz'));
+  assert.doesNotMatch(desktop.jobs.publish.steps.find(step => step.name === 'Publish release artifacts to COS').run, /serialterminal-st-|ST_CLI_MCP_USAGE/);
   const mirror = fs.readFileSync(path.join(ROOT, 'scripts/mirror-github-release-to-gitee.js'), 'utf8');
   const selector = mirror.slice(mirror.indexOf('function selectWindowsUpdateAssets'), mirror.indexOf('async function mirrorRelease'));
-  assert(!selector.includes('serialterminal-st-'));
-  assert(selector.includes('SerialTerminal-Setup-') && selector.includes('latest.yml'));
+  assert(!selector.includes('serialterminal-st-')); assert(selector.includes('SerialTerminal-Setup-') && selector.includes('latest.yml'));
 });
 
 test('pinned runtime downloader rejects HTTP/hash failures and never overwrites an existing path', async t => {

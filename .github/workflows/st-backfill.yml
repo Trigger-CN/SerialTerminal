@@ -1,0 +1,87 @@
+name: Backfill ST Assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing published desktop tag to receive CLI assets (for example v0.5.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-22.04
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.24.0
+      - name: Resolve existing release tag without moving it
+        id: source
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+          const { parseReleaseTag } = require('./scripts/validate-release-tag');
+          const { tag } = parseReleaseTag(process.env.RELEASE_TAG);
+          const revision = execFileSync('git', ['rev-parse', '--verify', `refs/tags/${tag}^{commit}`], { encoding: 'utf8' }).trim();
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `revision=${revision}\n`);
+          NODE
+
+  packages:
+    needs: source
+    uses: ./.github/workflows/st-build.yml
+    with:
+      source_ref: ${{ needs.source.outputs.revision }}
+      release_tag: ${{ inputs.tag }}
+
+  append:
+    needs: [source, packages]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    concurrency:
+      group: serialterminal-release-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.source.outputs.revision }}
+          path: release-source
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.24.0
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: st-packages
+          path: release-source/dist/st-github
+      - name: Verify assets against the original tag source
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          ST_REVISION: ${{ needs.source.outputs.revision }}
+        run: |
+          node release-source/scripts/verify-st-package.js release-source/dist/st-github "${RELEASE_TAG#v}" "$ST_REVISION"
+          cmp release-source/ST_CLI_MCP_USAGE.md release-source/dist/st-github/ST_CLI_MCP_USAGE.md
+      - name: Append only missing CLI assets to the existing release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          ST_REVISION: ${{ needs.source.outputs.revision }}
+        run: node scripts/append-st-release.js release-source/dist/st-github

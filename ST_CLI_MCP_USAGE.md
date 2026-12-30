@@ -445,19 +445,13 @@ CLI常见退出码：0请求成功，2参数/配置，3鉴权，4身份/游标/�
 
 st的CLI与stdio MCP共用同一独立可执行文件，当前**仅通过GitHub分发**，不上传Gitee或COS，不接入桌面版自动更新。
 
-- GitHub Actions工作流为 **ST CLI MCP**（`.github/workflows/st-release.yml`）。main提交/PR的相关文件变化自动构建；也可在Actions选择Run workflow手动构建。普通构建和手动运行只产生名为st-packages的Actions产物（保留14天），不发布Release；通常需登录GitHub下载。
-- 正式或预发布使用独立的 `st-v<版本>` 标签，例如 `st-v0.1.2` 或 `st-v0.1.3-rc.1`。不要为发布st使用桌面版的 `v<版本>` 标签；st-v不触发原桌面/Gitee/COS标签流水线。标签中的版本直接用于包名和BUILD.json，不强制修改桌面package.json版本。版本需合法SemVer、最长48字符，不含构建元数据。
-- 维护者核对提交并有发布权限后，可执行以下命令；这是发布操作示例，不是普通用户的安装步骤，推送前应确认该标签尚不存在：
-
-```sh
-git tag st-v0.1.2 APPROVED_COMMIT
-git push origin st-v0.1.2
-```
-
-- 流程固定Node22.24.0与postject版本，下载官方运行时并核对固定SHA256，打包Linux/Windows x64；校验归档allowlist、来源、SHA及0755，再在Linux和Windows上运行归档提取的真实exe/CLI/stdio MCP合成测试。两平台均通过才发布到独立GitHub Release。
-- 下载入口：[GitHub Releases](https://github.com/Trigger-CN/SerialTerminal/releases)，选择标题为st CLI MCP、标签以st-v开头的Release。附件为两个 `serialterminal-st-版本-平台.tar.gz`、对应SHA256和本使用指南；归档内含版本匹配的README、模板、许可证和BUILD/FILES清单。带预发布标识的版本标为prerelease，st发布不改变桌面版Latest Release。
-- 流水线不覆盖已有同名Release附件；失败优先重跑原流程。若GitHub上已部分上传，先人工核对，不能通过删文件或强制改标签绕过完整性保护。手动Run workflow即使选标签也只验证，不发布。
-- 这里只配置流程，不代表GitHub已经成功运行或已有st下载版本；CI运行记录才是对应Linux/Windows执行证据，仍不能代替真实设备或实际AI客户端验收。已交付的text.1等历史包不改名、不覆盖。
+- 桌面版 `v<版本>` 标签（例如 `v0.5.1`）会同时调用 **ST Build** 构建 Windows/Linux x64 CLI，双平台验证通过后将 CLI 包、SHA256 与本指南附到**同版本 GitHub Release**。不要求修改根目录开发占位版本。
+- **ST CLI MCP**（`.github/workflows/st-release.yml`）仍负责 main/PR 相关改动的构建验证；普通手动运行只产生名为 `st-packages` 的 Actions 产物（保留14天），不发布。可选 `st-v<版本>` 标签继续支持仅 CLI 的独立 GitHub Release，不触发桌面/Gitee/COS发布。
+- 所有入口复用 `.github/workflows/st-build.yml`：固定 Node22.24.0 与 postject，校验官方运行时 SHA256，打包并验证来源、allowlist、文件校验和及0755；随后在 Linux 和 Windows 上运行归档提取的真实 CLI/stdio MCP 合成测试。两个平台均通过才允许发布。版本需合法SemVer、最长48字符，不含构建元数据。
+- 下载入口：[GitHub Releases](https://github.com/Trigger-CN/SerialTerminal/releases)。普通版本在对应 `v<版本>` Release 中下载 `serialterminal-st-版本-linux-x64.tar.gz` 或 `serialterminal-st-版本-win-x64.tar.gz`、匹配的 `.sha256` 和 `ST_CLI_MCP_USAGE.md`。归档内含版本匹配README、模板、许可证和BUILD/FILES清单。CLI始终仅GitHub分发，不上传Gitee/COS或桌面更新源。
+- 已有桌面 Release 缺 CLI 时，维护者可在 **Backfill ST Assets**（`.github/workflows/st-backfill.yml`）选择主分支工作流，输入既有标签（例如 `v0.5.0`）补发。流程从**原标签对应源码**构建，核对BUILD来源并完成双平台测试后，只向已存在且非草稿的同标签 Release 追加五个CLI附件。不会创建/移动标签，不改变Release标题、正文、Latest状态或桌面附件。
+- 补发会先校验已有同名CLI附件；字节一致则跳过，不一致则停止。上传后重新校验五个附件，并确认原附件ID/大小/摘要未变。若中断，重跑相同入口即可核对并补齐缺失附件；不通过删除文件、强制改标签或覆盖资产绕过校验。
+- CI合成测试不能代替真实设备或实际AI客户端验收。已交付的text.1等历史包不改名、不覆盖。
 
 ## 8. 进一步参考
 

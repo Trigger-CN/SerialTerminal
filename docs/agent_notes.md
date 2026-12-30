@@ -177,7 +177,7 @@ SerialTerminal/
 - GitHub Release 资产哈希必须等待响应流完整读取后再中止清理用的 `AbortController`；`hashGitHubAsset()` 调用 `hashResponse()` 时需使用 `await`，避免大文件校验提前报 `This operation was aborted`。若正式发布在资产上传后失败，使用 `.github/workflows/recover-release.yml` 并传入原 Tag 与失败 Release run ID；恢复工作流会校验 run 名称、事件、Tag、提交和失败状态，复用原构建产物，从公开 COS 校验、GitHub draft 提升、Gitee 同步及 COS latest 提升继续，不移动 Tag、不重建或覆盖版本化资产。
 - `v0.3.7` 将更新源固定为 `https://trigger-cn.top/serialterminal/`；无版本/渠道头的请求由 telemetry 服务中的唯一 legacy 策略处理。部署脚本会清空旧静态兼容 snippet，不能再并存另一条 `/serialterminal/latest.yml` location。
 - Release 的 Windows native rebuild 固定使用 `windows-2022`、MSBuild 和 VS developer environment，避免旧版 Electron node-gyp 无法识别 VS 18；构建矩阵必须传 `--publish never`，产物统一交由独立 publish job 上传 GitHub Release
-- Release artifact 必须使用安装包白名单，仅上传 Windows `.exe`/`.blockmap`/`latest.yml` 与 Linux `.AppImage`/`.deb`/`latest-linux.yml`；禁止使用 `dist/**`，避免把 unpacked 目录和 native build 中间文件发布到 GitHub
+- Release artifact 必须使用白名单：Windows `.exe`/`.blockmap`/`latest.yml`、Linux `.AppImage`/`.deb`/`latest-linux.yml`，以及仅GitHub分发的 `serialterminal-st-*.tar.gz`、对应`.sha256`与`ST_CLI_MCP_USAGE.md`。v*发布等待共用ST Build双平台验证；CLI不得加入COS/Gitee/桌面更新列表。禁止使用 `dist/**`，避免发布unpacked与构建中间文件。已有版本CLI补发使用Backfill ST Assets，从原标签源码重建，不移动标签、不覆盖已有附件。
 - Windows NSIS `artifactName` 固定为 `${productName}-Setup-${version}.${ext}`，GitHub Release、镜像和 `latest.yml` 均不得出现空格或由 GitHub 转义成点号的安装包文件名
 - GitHub Actions 的 checkout/setup-node 使用 v6；GitHub Release action 必须固定到经核对的 `softprops/action-gh-release` commit SHA，不能改回可移动的主版本 Tag
 - 主终端 tab 不使用 inline `onclick`；所有主工作区 tab 切换统一由 renderer 绑定并调用 workspace manager，避免重复事件和持久化

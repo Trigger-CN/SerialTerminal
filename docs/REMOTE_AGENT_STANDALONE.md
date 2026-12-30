@@ -186,8 +186,8 @@ node scripts/package-st.js --runtime-dir WORKSPACE_RUNTIME_DIRECTORY --out NEW_W
 
 ## 9. GitHub专用流水线
 
-st的CLI/MCP为同一客户端，仅在GitHub Actions/Release分发，不上传Gitee、COS，也不改变桌面更新渠道。新增ST CLI MCP工作流：相关main/PR变动及手动运行只生成st-packages构建产物；独立st-v<semver>标签push经Linux/Windows归档提取exe测试通过后，发布同标签GitHub Release。st-v不匹配原桌面v*发布触发，不调用其镜像流程。
+st的CLI/MCP为同一客户端，仅在GitHub Actions/Release分发，不上传Gitee、COS，也不改变桌面更新渠道。桌面v<semver>发布通过ST Build共用工作流构建并测试Linux/Windows归档提取的exe，两平台通过后将CLI附到同版GitHub Release。ST CLI MCP仍支持相关main/PR/普通手动构建（仅st-packages产物）和可选st-v<semver>独立CLI发布。
 
-下载在 `https://github.com/Trigger-CN/SerialTerminal/releases` 选择st-v标签；包名采用标签版本，附对应SHA256和根目录统一使用指南。包内仅精简七文件。预发布标记随版本，make_latest=false，不覆盖同名附件。手动运行不发布；流水线的GitHub运行证据与真实设备/实际AI验收分开。详细维护步骤见项目根目录 `ST_CLI_MCP_USAGE.md` 第7节（源码参考路径，不随七文件包复制）。
+下载在 `https://github.com/Trigger-CN/SerialTerminal/releases` 选择对应v标签（或独立CLI的st-v标签）；包名采用发布版本，附对应SHA256和根目录统一使用指南。包内仅精简七文件。若已有桌面Release缺CLI，可用Backfill ST Assets输入原标签补发：从该标签原源码构建并完成双平台测试，只追加缺失附件，已存在同名文件须字节一致；不移动标签、不覆盖桌面资产或改变Latest状态。CI合成执行证据不等同真实设备/实际AI验收。详细步骤见项目根目录 `ST_CLI_MCP_USAGE.md` 第7节（源码参考路径，不随七文件包复制）。
 
 完整 API/CLI 参考在项目 `docs/REMOTE_AGENT_USAGE.md`，AI 验收流程在 `docs/REMOTE_AGENT_SERVER_AI_TEST.md`；这些是源码参考路径，不随此精简可执行包复制。构建机制参考官方 `https://nodejs.org/download/release/v22.24.0/docs/api/single-executable-applications.html`。

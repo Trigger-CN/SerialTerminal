@@ -36,7 +36,7 @@ test('release build jobs never publish directly through electron-builder', () =>
   assert.equal(packageJson.scripts['dist:linux'], 'electron-builder --linux -c.npmRebuild=false --publish never');
   assert.match(workflow, /run: \$\{\{ matrix\.command \}\}/);
   assert.doesNotMatch(workflow, /matrix\.command \}\} --/);
-  assert.match(workflow, /needs: build/);
+  assert.match(workflow, /needs: \[build, st-packages\]/);
   assert.match(workflow, /uses: softprops\/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228/);
   assert.match(workflow, /prerelease: \$\{\{ contains\(github\.ref_name, '-'\) \}\}/);
   assert.match(workflow, /concurrency:\s*\n\s+group: serialterminal-release-publish\s*\n\s+cancel-in-progress: false/);
