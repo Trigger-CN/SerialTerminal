@@ -1853,7 +1853,8 @@ function createUpdateDownloadWindow(info) {
       manualDownloadUrl: getManualUpdateDownloadUrl(info),
       updateChannelLabel: tr('updateDialog.updateChannel'),
       updateChannel: info?.updateChannel || getUpdateChannel(activeUpdateMetadataUrl, info, process.platform, UPDATE_PACKAGE_TYPE),
-      cancel: tr('prefs.cancelDownload'),
+      cancel: tr('updateDownload.stop'),
+      stopping: tr('updateDownload.stopping'),
       hide: tr('updateDownload.hide'),
       cancelled: tr('prefs.downloadCancelled')
     });

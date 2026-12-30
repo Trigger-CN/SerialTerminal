@@ -130,6 +130,56 @@ test('explicit cancellation and both error paths broadcast inactive state and ne
   assert.equal(emitted.lastState().phase, 'available');
 });
 
+function progressFixture() {
+  const elements = new Map(), events = new Map(), sent = [];
+  const getElementById = id => {
+    if (!elements.has(id)) elements.set(id, { textContent: '', style: {}, disabled: false, setAttribute() {}, querySelector: () => getElementById('dismiss') });
+    return elements.get(id);
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'update-progress.js'), 'utf8'), {
+    document: { getElementById },
+    require: name => name === 'electron'
+      ? { ipcRenderer: { on: (event, handler) => events.set(event, handler), send: name => sent.push(name) } }
+      : { createAppDialog: () => ({ show() {}, hide: () => Promise.resolve() }) }
+  });
+  events.get('update-download-init')({}, { cancel: t('zh-CN', 'updateDownload.stop'), stopping: t('zh-CN', 'updateDownload.stopping') });
+  return { elements, sent, status: (status, data) => events.get('update-download-status')({}, { status, data }) };
+}
+
+test('stop download is a distinct one-shot action and late progress preserves stopping feedback', () => {
+  const f = progressFixture(), button = f.elements.get('cancel-btn');
+  assert.equal(button.textContent, '终止下载');
+  f.elements.get('hide-btn').onclick();
+  assert.deepEqual(f.sent, ['hide-update-download']); assert.equal(button.disabled, false);
+  f.status('progress', { percent: 37, bytesPerSecond: 1024 });
+  button.onclick(); button.onclick();
+  assert.equal(button.disabled, true); assert.equal(button.textContent, '正在终止…');
+  assert.deepEqual(f.sent, ['hide-update-download', 'cancel-update-download']);
+  f.status('progress', { percent: 38, bytesPerSecond: 2048 });
+  assert.equal(f.elements.get('status').textContent, '正在终止…');
+  assert.equal(f.elements.get('details').textContent, '');
+  f.status('cancelled'); assert.equal(button.style.display, 'none');
+});
+
+test('stop button is hidden after completion or error and localized distinctly from hiding', () => {
+  for (const status of ['downloaded', 'error']) {
+    const f = progressFixture(); f.status(status, { version: '9.9.9' });
+    assert.equal(f.elements.get('cancel-btn').style.display, 'none');
+    assert.deepEqual(f.sent, []);
+  }
+  for (const language of Object.keys(translations)) {
+    const stop = t(language, 'updateDownload.stop'), stopping = t(language, 'updateDownload.stopping');
+    assert.notEqual(stop, 'updateDownload.stop'); assert.notEqual(stopping, 'updateDownload.stopping');
+    assert.notEqual(stop, t(language, 'updateDownload.hide'));
+  }
+  const html = fs.readFileSync(path.join(__dirname, '..', 'update-progress.html'), 'utf8');
+  assert.match(html, /id="cancel-btn" class="danger" type="button"/);
+  const f = mainFixture(); f.context.startUpdateDownload({});
+  f.context.updateDownloadWindow.webContents.emit('did-finish-load');
+  const init = f.context.updateDownloadWindow.messages.find(message => message.name === 'update-download-init').data;
+  assert.equal(init.cancel, '终止下载'); assert.equal(init.stopping, '正在终止…');
+});
+
 function rendererFixture() {
   const events = new Map(), sent = [], styles = {}, classes = new Set();
   let resolveInitial, observer, language = 'en', inputHeight = 48;

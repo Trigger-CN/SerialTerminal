@@ -30,6 +30,7 @@ function formatSpeed(bytesPerSecond) {
 function showProgress(progress = {}) {
     const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
     progressFill.style.width = `${percent}%`;
+    if (cancelBtn.disabled) return;
     statusEl.textContent = `${strings.downloading || 'Downloading...'} ${Math.round(percent)}%`;
     detailsEl.textContent = formatSpeed(progress.bytesPerSecond);
 }
@@ -47,7 +48,7 @@ ipcRenderer.on('update-download-init', (event, data = {}) => {
         ? `${data.updateChannelLabel || 'Update channel'}: ${data.updateChannel}`
         : '';
     installBtn.textContent = data.installAndRestart || 'Install and Restart';
-    cancelBtn.textContent = data.cancel || 'Cancel';
+    cancelBtn.textContent = data.cancel || 'Stop download';
     hideBtn.textContent = data.hide || 'Hide window';
     manualDownloadHintEl.textContent = data.manualDownloadHint || 'If the download fails or is slow, download it manually:';
     manualDownloadLinkEl.textContent = data.manualDownload || 'Download EXE';
@@ -82,6 +83,10 @@ ipcRenderer.on('update-download-status', (event, { status, data } = {}) => {
 hideBtn.onclick = () => ipcRenderer.send('hide-update-download');
 installBtn.onclick = () => ipcRenderer.send('quit-and-install');
 cancelBtn.onclick = () => {
+    if (cancelBtn.disabled) return;
     cancelBtn.disabled = true;
+    cancelBtn.textContent = strings.stopping || 'Stopping…';
+    statusEl.textContent = cancelBtn.textContent;
+    detailsEl.textContent = '';
     ipcRenderer.send('cancel-update-download');
 };
