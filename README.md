@@ -1,10 +1,19 @@
 # <img src="assets/icon-512x512.png" width="48" height="48" align="center" alt="Icon" /> Serial Terminal
 
-一个基于 Electron 的桌面串口终端工具，面向嵌入式开发、串口调试、设备联调、日志查看与关键字过滤场景。当前版本已支持多串口分组并行连接、主串口终端、过滤标签页、实时图表标签页、分屏工作区、Shell 标签页、多标签独立日志、多语言和在线更新。
+一个基于 Electron 的桌面串口终端工具，面向嵌入式开发、串口调试、设备联调、日志查看与关键字过滤场景。支持多串口分组并行连接、过滤与实时图表、嵌套分屏、Shell、日志解码、多语言和在线更新，并通过 **Remote Agent API + st CLI / MCP** 为远端用户与 AI Agent 提供受控的串口访问。
 
-> 当前代码使用配置 schema v16（工作区布局快照 v1）。仓库根目录 `package.json` 保留开发占位版本，正式发布时由 `v*` Tag 在 CI 中同步版本号。
+> 本 README 描述当前源码能力，不代表所有功能已进入已发布安装包。**Remote Agent 窗口内的自动 SSH 动态端口功能尚未发布，v0.5.0 桌面安装包不包含该界面；仅更新 st 不会升级桌面端。** 当前配置 schema 为 v17，工作区布局快照为 v2；根目录 `package.json` 保留开发占位版本，正式发布时由 `v*` Tag 在 CI 中同步版本号。
 
-[Gitee Releases 下载最新版](https://gitee.com/trigger-cn/SerialTerminal/releases)
+## 下载与快速入口
+
+| 用途 | 下载或文档 |
+| --- | --- |
+| Windows / Linux 桌面应用 | [GitHub Releases](https://github.com/Trigger-CN/SerialTerminal/releases)；Windows 也可使用 [Gitee Releases](https://gitee.com/trigger-cn/SerialTerminal/releases) |
+| 服务器端 st CLI / MCP（无需安装 Node） | 仅从 [GitHub Releases](https://github.com/Trigger-CN/SerialTerminal/releases) 下载 `serialterminal-st-版本-linux-x64.tar.gz` 或 `serialterminal-st-版本-win-x64.tar.gz` 及对应 `.sha256` |
+| CLI / MCP 配置与使用 | [st CLI / MCP 使用指南](ST_CLI_MCP_USAGE.md) |
+| Remote Agent 自动 SSH | [本文快速开始](#remote-agent远程串口与-ai-agent)；[完整连接说明](ST_CLI_MCP_USAGE.md#22-在-remote-agent-窗口连接-ssh推荐) |
+
+st 独立版内嵌 Node 运行时，Linux 使用 `./st`，Windows 使用 `.\st.exe`；它是服务器端 API 客户端，不包含桌面应用或串口驱动。选择匹配平台，核对 SHA256、包内 `FILES.sha256` 与 `BUILD.json`；Linux x64 需要 glibc，不适用于 ARM 或 Alpine/musl。具体限制见[独立版说明](docs/REMOTE_AGENT_STANDALONE.md)。CLI/MCP 不分发到 Gitee、COS 或桌面自动更新渠道。
 
 ![Serial Terminal Screenshot](assets/Snipaste_2026-10-10_14-18-14.png)
 
@@ -18,12 +27,14 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 - 多个串口分组并行连接，每组独立的端口、串口参数、显示偏好与工作区布局
 - 多个过滤标签页
 - 实时串口数据图表标签页
-- 最多 2 个 pane 的分屏工作区
+- 支持左右、上下及嵌套分屏的工作区
 - 系统 Shell 标签页
 - 左侧侧边栏工具区
 - 左侧边栏支持收起为窄工具栏，顶部显示 RX/TX 实时速率，底部保留展开、连接/断开、清空日志、设置、输入栏和 Shell 栏快捷按钮；展开状态下可用相邻小按钮一键清空主终端及全部过滤 Log 标签页，设置中可选择是否同步清空 Shell，默认关闭；折叠状态会自动恢复
 - 右侧 Shell 侧边栏
 - 独立设置窗口
+- 日志解码器与离线文件查看、解码导出
+- Remote Agent 远程访问窗口及独立 st CLI / 本地 stdio MCP
 
 适合用于 MCU、模组、工业设备、AT 指令、协议联调与日志筛选分析等场景。
 
@@ -58,7 +69,7 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 - 支持显示时间戳和行号
 - 支持可配置滚动缓冲区大小
 - 支持左右分屏与上下分屏
-- 单串口分组内最多支持 2 个 pane；多分组时各分组可并排显示为独立列
+- 使用统一的 Split/Stack 布局，支持局部四方向分屏、嵌套组合和相邻区域比例调整；多组串口与 Shell 可按需组合显示
 - 每个 pane 内支持独立 tabs
 - 支持在 pane 之间移动过滤、图表与 Shell 标签页，并支持拖动标签调整 pane 内顺序或跨 pane 移动
 - 支持拖动 pane 分隔条调整区域比例
@@ -142,7 +153,7 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 
 - 支持在工作区中新建系统 Shell 标签页
 - 每个 Shell 标签页对应独立的 `node-pty` 会话
-- 支持在两个 pane 中创建、切换、移动、关闭 Shell 标签页
+- 支持在工作区各分屏中创建、切换、移动、关闭 Shell 标签页
 - 右侧 Shell 侧边栏提供独立快捷指令列表，可新增、编辑、删除并持久化；点击后发送到当前活动 Shell 标签页，可选择是否自动追加 Enter 执行
 - 支持自定义 Shell Profiles：
   - 名称
@@ -232,6 +243,57 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 - Electron Crashpad 在用户数据目录的 `crash-dumps` 中保存本地崩溃转储，不自动上传
 - 所有全局配置保存在用户目录下的 `config.json`
 
+### 日志解码
+
+- 每个串口组可独立选择普通文本、Pigweed 或用户自定义 JSONL 解码器；复用现有串口连接，不额外打开端口
+- Pigweed 支持用户选择同一固件构建的 ELF / token CSV 及可选 manifest；资源校验不代表自动识别设备正在运行的固件
+- 自定义解码程序在本地独立子进程运行，启动前需明确确认；支持离线日志预览与流式解码导出
+- 原始字节与解码投影分开保留；Remote Agent 读取解码日志还需本地逐投影批准，不随普通读取或管理权限自动开放
+- 具体资源要求、Python 环境与扩展接口见[日志解码器说明](docs/LOG_CODEC_USAGE.md)
+
+### Remote Agent：远程串口与 AI Agent
+
+串口仍由桌面端唯一持有；远端通过回环 HTTP API 和 SSH 访问，**不直接暴露公网 API，也不把物理串口变成网络串口驱动**。st 与桌面应用是两个独立程序，CLI 与 MCP 共用目标配置和凭据。
+
+| 能力 | 入口与边界 |
+| --- | --- |
+| 查看会话与 raw/text 历史 | CLI / MCP；CLI 可持续输出正文，游标与结果带服务、实例和会话身份 |
+| 有界日志抓取 | CLI `capture` / MCP `serial_capture`，明确来源、采样范围及停止原因 |
+| 发送文本或字节、等待及发送后等待 | CLI / MCP；发送需本地控制/发送批准和有效租约，不自动重试未知发送 |
+| 远程打开、关闭及重配串口参数 | MCP 管理工具；需本地独立批准，只操作获批组的预选端口 |
+| 读取解码日志或审计 | 已获批投影/允许的元数据；不隐式启用解码或扩大权限 |
+
+**自动 SSH 快速开始（当前源码，需新版桌面端）：**
+
+1. 服务器准备好 st、SSH 服务及自己的账号，并允许动态回环远程转发。应用不安装 SSH、不创建账号或修改防火墙。
+2. 在串口电脑左侧 **设置 → Remote Agent** 中选择读取组及确实需要的其他权限，然后启用 API。API 默认关闭，只监听本机回环地址。
+3. 在同一窗口的 **SSH 反向隧道**中输入服务器、SSH 端口、用户名，选择密码或私钥认证；可将目标别名填为 `lab`。无需手工规划服务器转发端口。
+4. 首次连接需通过独立途径核对服务器 SHA256 主机指纹后批准；指纹变化会阻止连接。连接后窗口显示 SSH 信息、服务器分配端口、API 地址、服务 ID 和实例 ID。
+5. 点击 **复制配置命令**，在该服务器账号已解压 st 的目录中粘贴执行。窗口已填入实际端口和身份，命令形式如下（仅结构示例，不要原样使用占位值）：
+
+```sh
+./st setup --target 'lab' --endpoint 'http://127.0.0.1:分配端口/api/v1' --service-id '窗口中的服务ID' && ./st --target 'lab' check --json
+```
+
+命令**不含 API 令牌、SSH 密码或私钥口令**。在服务器的隐藏提示中输入 API 令牌，setup 验证后自动保存 `targets.json` 和当前用户专属权限的凭据文件，再执行 check；无需手写 JSON。SSH 密码/私钥口令不持久化；服务器端 API 凭据是受限权限的明文文件，不是加密保险库。已有配置可复用，配置不在当前目录时给 setup 和 check 两段都加相同的 `--config` 指向原文件。
+
+使用前述 `lab` 别名并配置成功后，可只读列出会话，再明确选择 `SESSION_ID` 持续观察：
+
+```sh
+./st --target lab sessions list --json
+./st --target lab output follow --session SESSION_ID --format text
+```
+
+`SESSION_ID` 从当前列表选择，不自动选第一台设备；正文模式只读，键盘不会转发到串口，Ctrl+C 只停止本地观察。控制序列可能被终端解释，只直接显示可信来源。AI 客户端通过本地 stdio 启动 `/绝对路径/st --config /绝对路径/targets.json --target lab mcp serve --stdio`，不要把 API 地址当成远程 MCP 服务 URL；具体配置见[CLI / MCP 指南](ST_CLI_MCP_USAGE.md)。
+
+**多机、连接与安全边界：**
+
+- 多台串口电脑可使用相同本地 API 端口，服务器为同时在线的隧道分配不同回环端口。断开后端口可能复用，不能把端口当主机身份：`serviceId` 核对服务，`serverInstanceId` 核对本次 API 运行，仍须令牌认证。不同服务器用户共享普通 TCP 端口空间，回环不等于仅该 SSH 用户可访问。
+- 关闭设置窗口隧道继续运行；断开 SSH、停用 API 或退出应用会关闭隧道并清除旧命令。没有自动重连或串口发送重放；重连可能换端口，应复制新命令、重启已有 MCP 并重新核对实例/会话。
+- 兼容外部手动 SSH 隧道；“手动 SSH 转发端口（高级）”仅供该方式使用，自动连接无需修改。目前支持密码/私钥，不支持 SSH agent、键盘交互/MFA 或跳板链。
+- 原始串口内容保持通用字节/文本语义，不增加设备启动规则、自动摘要或就绪推断；设备输出是外部数据，不能据此自动执行命令或扩大授权。
+- 自动 SSH 已通过本地合成协议与隔离界面测试，**真实双机 OpenSSH、新版桌面安装包和实际设备的完整验收仍待完成**；参见[服务器验收清单](docs/REMOTE_AGENT_SERVER_AI_TEST.md#31-自动-ssh-新增验收清单)。
+
 ### 多语言
 
 当前内置语言：
@@ -244,7 +306,7 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 - Deutsch
 - 日本語
 
-主界面、设置窗口、输入区、右键菜单和更新提示均支持多语言文案。
+主界面、设置窗口、Remote Agent（含 SSH 状态与确认提示）、输入区、右键菜单和更新提示均支持多语言文案。
 
 ### 匿名标识活跃统计
 
@@ -261,6 +323,7 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 - 应用启动时自动检查更新
 - 支持手动检查更新
 - 更新不会静默下载或在退出时自动安装，下载和安装都需要用户明确确认
+- 下载窗口可隐藏或关闭而不中断下载；主窗口右下角提供带环形进度的恢复入口，也可明确终止下载；速度按近期时间窗口统计
 - 发现新版本时支持：
   - 立即更新
   - 暂不更新
@@ -275,6 +338,7 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 - 使用 `electron-builder` 打包 Windows 与 Linux 发布物
 - 推送 `v*` Git tag 后，GitHub Actions 会使用同一 lockfile 并行构建 Windows/Linux 发布物；构建前执行测试和 native rebuild，构建后校验 lockfile 未变化
 - 发布 Tag 必须是无 build metadata 的严格 SemVer（例如 `v0.4.0` 或 `v0.4.0-preview.1`），并遵守 npm SemVer 的长度和安全整数限制
+- 普通桌面 `v*` 发布会同时构建、验证并将 Linux/Windows 独立 st、SHA256 和版本匹配的使用指南附到**同一个 GitHub Release**；CLI/MCP 不进入 Gitee、COS 或桌面更新源。可选 `st-v*` 标签仍支持仅发布 CLI/MCP
 - GitHub Release 正文会自动列出上一个 tag 到当前 tag 之间的提交，每个提交只出现一次，不按提交类型分类
 - 发布任务先将 Windows/Linux 安装包和原始更新元数据上传到 GitHub draft Release；COS 发布脚本基于原始元数据在内存中生成 COS URL，仅上传 `releases/<tag>/` 版本化对象且不得修改 `dist/latest.yml`。COS 版本化对象通过版本、大小和 SHA-512 校验后，再次逐项校验 GitHub 资产并发布 draft。稳定版此时成为 GitHub latest，预发布版不会抢占 latest
 - 同一 Tag 的 GitHub、COS 和 Gitee 资产视为不可变内容：重试只复用名称、大小和 SHA-512 完全一致的远端资产，发现多余、重复或内容变化的资产会在覆盖或更新 Release 正文前终止
@@ -290,17 +354,21 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 ```text
 .
 ├─ assets/                    图标与截图资源
+├─ cli/                       st CLI 与本地 stdio MCP 入口、配置模板
 ├─ docs/                      设计与维护文档
 ├─ scripts/                   辅助脚本
 ├─ src/                       模块源码（按功能域分层）
 │  ├─ chart/                  图表解析、数据模型、绘制与 CSV 导出
 │  ├─ common/                 配置归一化、i18n 与 locales、遥测、搜索历史
 │  ├─ log/                    日志目录命名与清理
+│  ├─ log-codecs/             本地解码器适配、日志投影与历史
+│  ├─ remote/                 回环 API、桌面 SSH 隧道、CLI/MCP 客户端与授权面板
 │  ├─ serial/                 串口编解码、分组模型、标签栏与运行时
 │  ├─ shell/                  Shell Profile 与 ConPTY 鼠标兼容
 │  ├─ terminal/               终端缓冲区、宽度、搜索状态与 Hex 格式化
 │  └─ workspace/              标签树模型、布局序列化与工作区投影
 ├─ test/                      Node 自动化测试与 Python 串口测试脚本
+├─ ST_CLI_MCP_USAGE.md         CLI / MCP 统一使用指南
 ├─ index.html                 主窗口界面
 ├─ renderer.js                主窗口渲染逻辑（终端、过滤、搜索、输入、Shell、图表、串口分组）
 ├─ main.js                    主进程逻辑（窗口、配置、串口、日志、更新、Shell PTY）
@@ -326,6 +394,10 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 - `docs/MULTI_SERIAL_REFACTOR.md`：多串口重构的阶段划分与当前落地状态。
 - `docs/MULTI_SERIAL_TAB_FIX_PLAN.md`：多串口标签缺陷的复现、归因与修复记录。
 - `docs/TAB_ARCHITECTURE.md`：标签体系的目标架构与不变量定义。
+- [ST_CLI_MCP_USAGE.md](ST_CLI_MCP_USAGE.md)：远端用户与 AI 的 CLI/MCP 使用入口，含自动 SSH、令牌设置、多目标、日志采集和 MCP 配置。
+- [docs/REMOTE_AGENT_SERVER_AI_TEST.md](docs/REMOTE_AGENT_SERVER_AI_TEST.md)：服务器测试步骤与自动 SSH 实机验收清单。
+- [docs/LOG_CODEC_USAGE.md](docs/LOG_CODEC_USAGE.md)：Pigweed、自定义解码器和离线解码的使用说明。
+- [docs/WORKSPACE_LAYOUT_KERNEL.md](docs/WORKSPACE_LAYOUT_KERNEL.md)：当前统一嵌套布局内核与交互验收说明。
 - `telemetry-server/README.md`：遥测与动态更新服务的独立部署、数据和运维说明。
 
 
@@ -340,6 +412,7 @@ Serial Terminal 使用 Electron 构建桌面应用，串口通信基于 `serialp
 - uPlot
 - iconv-lite
 - node-pty
+- ssh2（桌面端管理 SSH 动态反向隧道，st 客户端不依赖它）
 - electron-builder
 - electron-updater
 - electron-log
@@ -399,6 +472,15 @@ npm run dist:win
 npm run dist:linux
 ```
 
+### 构建 st CLI / MCP
+
+```bash
+# 源码便携包：目标机仍需 Node.js 22.12+
+npm run dist:cli
+```
+
+无需 Node 的独立 st 使用 `npm run dist:st -- --runtime-dir <工作区内运行时目录> --out <工作区内新输出目录>`，需按构建契约准备固定版本官方运行时。推荐下载 GitHub Release 的现成平台包；详细构建、平台与校验要求见[独立版说明](docs/REMOTE_AGENT_STANDALONE.md)。此过程不自动发布。
+
 正式发版时推送 `v*` tag，GitHub Actions 会自动生成版本说明并创建 GitHub Release。应用更新提示优先读取线上 Release 正文。
 
 ## 配置说明
@@ -409,6 +491,10 @@ npm run dist:linux
 - 默认日志目录：用户文档目录下的 `SerialTerminalLogs`
 - 应用诊断日志：用户数据目录下的 `logs`
 - 本地崩溃转储：用户数据目录下的 `crash-dumps`
+- Remote Agent 服务 ID 与 safeStorage 加密令牌：用户数据目录下的 `remote-api-identity.json`
+- 自动 SSH 主机指纹：用户数据目录下的 `remote-ssh-hosts.json`，与 OpenSSH `known_hosts` 分开；不保存 SSH 密码/私钥口令
+
+Remote Agent API、授权组及隧道不会在应用重启后自动启用。st 的 `targets.json` 和受限凭据位于服务器端选定目录，独立于桌面 `config.json`，不要将真实凭据或配置备份提交到仓库。
 
 当前配置主要包括：
 
@@ -450,15 +536,15 @@ npm run dist:linux
 - `test/serial_test.py`
 - `test/serial_tester.py`
 
-这些 Python 脚本更适合作为联调辅助工具。项目同时使用 Node.js 内置测试运行器覆盖配置归一化、编码与 Hex 格式化、工作区状态、日志生命周期、关键界面结构和发布工作流，可运行 `npm test` 执行。
+这些 Python 脚本更适合作为联调辅助工具。项目使用 Node.js 内置测试运行器覆盖配置、编码/Hex、工作区、日志/解码、Remote Agent API/SSH、CLI/MCP、关键界面及发布工作流，可运行 `npm test` 执行根项目测试。
 
-`npm test` 会通过 `scripts/run-tests.js` 运行根项目 Node 测试及 `telemetry-server` 测试。真实串口字节一致性、长时间高吞吐、Linux 打包和完整桌面交互仍属于发布前人工验证范围。
+`npm test` 通过 `scripts/run-tests.js` 运行根目录 `test/` 下的 Node 测试；`telemetry-server` 有独立测试和 CI 任务，在其目录运行 `npm test`。真实串口字节一致性、长时间高吞吐、双机 SSH、Linux 打包和完整桌面交互仍属于发布前人工验证范围。
 
 ## 已知实现特点
 
 - 当前主窗口启用了 `nodeIntegration: true` 且 `contextIsolation: false`
 - 项目支持多个串口分组并行连接，每个分组独立维护端口、串口参数、显示偏好、过滤/图表标签页与工作区布局
-- 单个串口分组内的分屏工作区最多支持 2 个 pane；多分组时可并排显示为独立列
+- 工作区使用统一嵌套 Split/Stack 布局；移动/分屏不改变串口标签的业务归属，也不会因此重建串口、终端或 Shell 进程
 - 过滤、图表与 Shell 标签页恢复的是 UI 和配置状态；Shell 进程会重新创建，图表数据点不会跨重启恢复
 - 日志采用内存缓冲和周期刷盘，而不是逐条实时写盘
 
@@ -469,13 +555,15 @@ npm run dist:linux
 - 设备日志查看与关键字过滤
 - 串口协议开发过程中的快速发送与重复命令测试
 - 需要桌面端图形界面的串口联调工具替代方案
+- 由远端脚本或 AI Agent 受控地观察、采集和调试串口，明确区分读取、发送与串口管理权限
 
 ## 设计文档
 
-- [CLI便携包快速开始](cli/README.md)：上传服务器解压后执行，无须npm install；需要Node>=22.12，使用check简化真实SSH只读测试。
-- [远程Agent接入使用说明](docs/REMOTE_AGENT_USAGE.md)：API、多目标CLI/本地stdio MCP、授权、历史、租约及恢复；用户已验证反向SSH实机只读与持续观测，MCP实际Agent及写入故障验收待完成。
-- [API + CLI/MCP 远程 Agent 接入设计](docs/REMOTE_AGENT_API_DESIGN.md)：SSH 架构、流程、API 契约、游标、控制租约和 CLI/MCP；完整设计仍含未实现能力。
-- [远程 Agent 接入开发计划](docs/REMOTE_AGENT_IMPLEMENTATION_PLAN.md)：S1–S8任务、里程碑、多目标与解码复用验收及当前进度。
+- [st CLI / MCP 使用指南](ST_CLI_MCP_USAGE.md)：推荐的服务器端使用入口，覆盖独立可执行版、自动 SSH、凭据、多目标、持续原文本、采样和 MCP。
+- [st 独立可执行版](docs/REMOTE_AGENT_STANDALONE.md)：无需目标机安装 Node 的 Linux/Windows x64 平台包、构建与校验边界；[源码便携包](cli/README.md)仍需 Node >=22.12。
+- [远程 Agent 接入使用说明](docs/REMOTE_AGENT_USAGE.md)：API、授权、会话历史、租约及故障恢复；[服务器测试指南](docs/REMOTE_AGENT_SERVER_AI_TEST.md)区分自动化证据与待执行实机验收。
+- [API + CLI/MCP 远程 Agent 接入设计](docs/REMOTE_AGENT_API_DESIGN.md)：SSH 架构与流程、API 契约、身份、游标、控制租约；完整设计仍含未实现能力。
+- [远程 Agent 接入开发计划](docs/REMOTE_AGENT_IMPLEMENTATION_PLAN.md)：S1–S9任务、里程碑、多目标与解码复用验收及当前进度。
 
 ## License
 
