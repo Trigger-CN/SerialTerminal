@@ -887,6 +887,10 @@ Object.assign(translations['zh-TW'].codec, {
 for (const [language, values] of Object.entries(require('./locales/remote'))) {
   translations[language].remote = values;
 }
+for (const [language, values] of Object.entries(require('./locales/remote-ssh'))) {
+  Object.assign(translations[language].remote, values);
+}
+
 
 for (const [language, values] of Object.entries(require('./locales/update-download'))) {
   translations[language].updateDownload = values;

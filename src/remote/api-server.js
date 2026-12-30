@@ -244,6 +244,12 @@ function createApiServer({ history, serviceId, token, groups, control, controlGr
       audit.append('service', { principal: 'system', action: 'started' });
       return { endpoint: `http://127.0.0.1:${actualPort}/api/v1`, ...meta() };
     },
+    allowForwardedPort(value) {
+      if (stopping || !server.listening || !Number.isInteger(value) || value < 1 || value > 65535) throw apiError('INVALID_ARGUMENT', 'Invalid forwarded port');
+      const added = [`127.0.0.1:${value}`, `localhost:${value}`].filter(host => !hosts.has(host));
+      for (const host of added) hosts.add(host);
+      return () => { for (const host of added) hosts.delete(host); };
+    },
     stop() {
       if (stopPromise) return stopPromise;
       stopping = true; operations.stop(); management?.stop(); history.cancelReads(); control?.releaseOwner(instanceId);

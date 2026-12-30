@@ -48,7 +48,7 @@ MCP 不替代 API，SSH 不替代应用权限。暂不做虚拟 COM 驱动、远
 
 ### 3.1 首版决策：SSH 安全通道 + HTTP API
 
-首版采用 SSH 端口转发，不要求在 B 的网络接口上开放应用 API。优先使用 A→B 的本地转发；若只有 B 可主动连接 A，也支持用户管理的反向转发，见[使用说明](REMOTE_AGENT_USAGE.md#2-a建立-ssh-隧道)。两者均由 A 的 CLI/MCP 访问 A 的回环端口；raw/text读取支持有界长轮询，audit/logs当前为即时分页，操作采用POST接受与operation查询。
+当前推荐 B 的 Remote Agent 窗口建立到 A 的 SSH 反向隧道：使用 `ssh2` 请求 `forwardIn('127.0.0.1', 0)`，A 分配空闲端口后，B 显示实际端口、身份及无令牌的 st setup/check 命令。CLI/MCP 仍只连接 A 回环 API；不增加服务器守护进程、注册目录或自动发现。外部管理的正向/反向隧道保留为高级方式，见[使用说明](REMOTE_AGENT_USAGE.md#2-a建立-ssh-隧道)。raw/text读取支持有界长轮询，audit/logs当前为即时分页，操作采用POST接受与operation查询。
 
 选择依据：
 
@@ -60,12 +60,12 @@ SSH 与 WebSocket 不是同层替代关系：SSH 负责连接的安全传输，H
 
 | 职责 | 首版选择 | 后续条件 |
 | --- | --- | --- |
-| 远程安全通道 | SSH 本地端口转发 | 有产品化直连需求时再评估 HTTPS/WSS、证书及网络入口 |
+| 远程安全通道 | B 桌面管理的动态 SSH 反向转发；兼容外部手动隧道 | 有产品化直连需求时再评估 HTTPS/WSS、证书及网络入口 |
 | 应用控制与结果恢复 | HTTP JSON API | 保留，供 CLI/MCP 共用 |
 | 输出读取 | HTTP 长轮询 + cursor | 有持续推送需求时增加 SSE/WebSocket，仍需游标补读 |
 | Agent 工具接入 | A 上本地 stdio MCP | 客户端有需求时增加远程 Streamable HTTP MCP |
 
-本节本地转发图要求 A 可访问 B 的 SSH 服务，且 B GUI/API 正在运行。反向转发则要求 B 可访问 A 的 SSH 服务并获准建立回环转发。SSH 不可达、主机休眠和 NAT 路径不会自动解决；应用不内置公网中继。SSH 服务、账号与防火墙由部署者配置。
+自动方式要求 B 可访问 A 的 SSH 服务，账号已获准动态回环远程转发，B GUI/API 保持运行；手动本地转发则要求 A 可访问 B 的 SSH 服务。SSH 不可达、主机休眠和 NAT 路径不会自动解决；应用不内置公网中继，不创建账号或更改 SSH/防火墙策略。
 
 ### 3.2 逻辑结构
 
@@ -99,46 +99,45 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    subgraph HostA["电脑 A：Agent 所在主机"]
-        Adapter["CLI / MCP 适配器"]
-        LocalPort["SSH 客户端本地监听<br/>127.0.0.1:17322"]
-        Adapter -->|"HTTP JSON / 长轮询"| LocalPort
+    subgraph HostA["服务器 A：Agent 所在主机"]
+        Adapter["CLI / 固定目标 MCP"]
+        RemotePort["回环动态端口 P<br/>127.0.0.1:P"]
+        SSHD["已有 SSH 服务 / 用户账号"]
+        Adapter -->|"HTTP JSON / 长轮询"| RemotePort
+        RemotePort --> SSHD
     end
-    subgraph HostB["电脑 B：设备所在主机"]
-        SSHD["SSH 服务<br/>B 的 SSH 网络端口"]
-        APIPort["HTTP API<br/>127.0.0.1:17321"]
-        Core["串口会话服务<br/>唯一持有串口"]
-        LocalGUI["本地 GUI / IPC"]
-        Board["COM / tty 设备"]
-        SSHD -->|"从 B 本机连接"| APIPort
-        APIPort -->|"API 令牌与设备权限"| Core
-        LocalGUI -->|"统一控制权仲裁"| Core
-        Core <-->|"原始串口字节"| Board
+    subgraph HostB["电脑 B：串口所在主机"]
+        Tunnel["Remote Agent SSH 管理器<br/>主机指纹 pin / 密码或私钥"]
+        APIPort["回环 API<br/>127.0.0.1:17321"]
+        Core["串口会话服务 / 唯一串口所有者"]
+        Board["任意 COM / tty 设备"]
+        Tunnel -->|"仅代理到当前 API"| APIPort
+        APIPort -->|"令牌 / serviceId / 实例 / 本地授权"| Core
+        Core <--> Board
     end
-    LocalPort <-->|"SSH 加密连接"| SSHD
+    Tunnel -->|"主动 SSH 登录 / 请求端口0"| SSHD
+    SSHD -->|"返回动态分配的 P / 反向 TCP 通道"| Tunnel
 ```
 
-网络上开放的是 B 已配置的 SSH 入口；17321 和 17322 分别仅在各自主机回环监听。SSH 认证在 SSH 服务完成，API 认证在应用完成，两者不能互相替代。
+每台 B 保持自己的本地 API 端口；同一 A 上的 SSH 服务自动分配不同端口，serviceId 确认目标服务，serverInstanceId 确认当前 API 运行。两种标识不能在隧道建立前分配 TCP 端口，target 只是 A 的可选别名。普通服务器用户共享 TCP 端口命名空间，回环端口不是每个用户私有；API bearer 认证和身份检查不能省略。
 
-建议端口示例：B 的 `127.0.0.1:17321`，A 的 `127.0.0.1:17322`。端口为设计示例，可以在本机冲突时调整。
-
-A 建立隧道的命令示例（要求 B 已配置可用 SSH 服务与账号）：
+B 窗口生成：
 
 ```sh
-ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:17322:127.0.0.1:17321 user@computer-b
+./st setup --target 'lab' --endpoint 'http://127.0.0.1:实际分配端口/api/v1' --service-id '实际服务ID' && ./st --target 'lab' check --json
 ```
 
-A 的客户端访问 `http://127.0.0.1:17322/api/v1`。SSH 账号的权限与 API 凭据分别管理；即便走隧道，API 仍校验令牌、设备授权和操作权限。B 必须能从 SSH 服务进程连接该回环端口。
+实际值由窗口填入；A 需已有 st，在预期账号及配置目录执行，按隐藏提示输入 API 令牌。命令不包含任何密码/令牌，setup 在线验证且拒绝静默替换已钉住的 serviceId。无远程 Shell、exec 或任意命令通道。
 
-`ExitOnForwardFailure=yes` 能发现本地转发监听建立失败等问题，但不能保证 B 的目标 API 已启动；必须再用已认证的 capabilities 请求检查端到端连通。Keepalive 用于发现失联，不会自动重建隧道或恢复操作。
+实现边界：
 
-SSH 部署约束：
-
-- 首次连接核对 B 的主机密钥指纹，后续按 known_hosts 验证；主机密钥异常时停止调查，不使用关闭主机校验的参数绕过。
-- 推荐专用账号/密钥，由管理员在 B 的 SSH 服务中限制允许的本地转发目标为 `127.0.0.1:17321`（例如 PermitOpen 或等效策略），并按需要限制其他账号能力。
-- `-N -T` 表示本次客户端不执行远程命令、不请求 PTY，本身不撤销账号原本拥有的 Shell 权限；账号限制需要服务端落实。
-- 首版隧道由用户或既有进程管理器维护；CLI/MCP 不索取 SSH 密码、不创建账号、不自动更改防火墙。
-- A 的 HTTP Host 是本地转发地址；API 的 Host 允许列表需显式覆盖支持的本地转发入口（本例为 127.0.0.1:17322），避免被 Host 校验误拒绝。该列表不替代令牌认证，也不使用任意 Host 通配放行。
+- 首连必须经本地主进程原生对话框明确批准，默认取消，并要求用户独立核对 A 的 SHA256 主机指纹。应用在 `userData/remote-ssh-hosts.json` 单独保存 pin，不修改 OpenSSH known_hosts；变化即阻断。损坏/超限指纹文件拒绝读取，不自动清空或重新信任。
+- SSH 密码/私钥口令仅内存；输入在提交、认证切换和隐藏窗口后清除，不写普通配置、状态、命令或日志。只支持密码/私钥，不承诺 SSH agent、键盘交互/MFA 或跳板链。
+- 只请求 `127.0.0.1:0` 的反向监听，只接受该分配端口、回环来源的通道，并代理到启用时的固定本地 API；最多16条活动/待连接通道，socket空闲65秒关闭。SSH keepalive每15秒、最多3次未答复，连接/确认总超时90秒，无自动重连。服务端应允许该账号的动态回环远程转发；应用不提升或修改账号权限。
+- `api.allowForwardedPort(P)` 只在 API 运行时增加 `127.0.0.1:P` / `localhost:P` 的精确 Host 允许项；断线/失败/停止撤销该隧道新加项，保留 API 自身及外部手动端口。不放宽 Origin/bearer/身份/权限检查，不使用通配 Host。
+- 关闭窗口只清除凭据输入/停止轮询，隧道保活；显式断开、停用 API 或退出应用会停隧道、关闭代理连接并清空可复制的旧端点/命令。关闭期间拒绝新启用/连接。
+- 重连可能分配新端口；重新复制 setup/check 更新同一 target，重启已有 MCP，先核对实例和会话，再按权限申请新租约。网络恢复不触发串口重开、自动发送或未知请求重放。
+- 外部手动隧道仍可使用 `-L` 或 `-R`，其固定端口须匹配 B 的“手动 SSH 转发端口（高级）”，且多台 B 的固定端口须人工避让；自动方式无需填写该字段。
 
 ### 3.4 启动、校验与附着流程
 
@@ -146,11 +145,11 @@ SSH 部署约束：
 flowchart TD
     Begin["B 启动 SerialTerminal"] --> Enable["启用回环 API<br/>授权设备与主体权限"]
     Enable --> DeviceReady["在 GUI 打开目标串口<br/>生成 sessionId"]
-    DeviceReady --> Tunnel["A 校验 SSH 主机身份<br/>建立本地端口转发"]
+    DeviceReady --> Tunnel["B 窗口填写 A 账号 / 核对主机指纹<br/>请求动态反向端口"]
     Tunnel --> TunnelOK{"转发监听建立成功？"}
-    TunnelOK -->|"否"| FixSSH["检查 SSH 可达性、身份、账号策略与本地端口"]
+    TunnelOK -->|"否"| FixSSH["检查 SSH 可达性、身份、账号转发策略"]
     FixSSH --> Tunnel
-    TunnelOK -->|"是"| Probe["携带 API 凭据请求 capabilities"]
+    TunnelOK -->|"是"| Probe["复制 setup/check 到 A<br/>隐藏输入 API 凭据并核对 capabilities"]
     Probe --> APIReady{"API 认证和能力检查通过？"}
     APIReady -->|"否"| FixAPI["检查 B 的 API、凭据及 Host 允许列表"]
     FixAPI --> Probe
@@ -265,7 +264,7 @@ flowchart TD
 CLI 和桌面端是独立程序；A 可只安装 CLI/MCP 客户端。一个 target 指向一个 B 服务，服务内再通过 sessionId 选择串口连接；COM3 之类名称只在目标主机内解释。
 
 - `--target` 显式选择；省略时仅使用用户明确配置的 defaultTarget，没有就报 TARGET_REQUIRED，不按最近使用或可达服务推断。
-- A 为不同 B 维护独立 SSH 本地转发端口和凭据引用。首次登记由人核对 SSH 主机与 serviceId，之后身份不符即停止，不自动重新信任。
+- 自动方式由各 B 请求 A 分配不同 SSH 回环端口，A 用窗口命令维护各服务独立 target/凭据；手动方式自行避让端口。首次登记由人核对 SSH 主机与 serviceId，之后身份不符即停止，不自动重新信任。
 - serviceId 随 B 服务配置保存，配置重置/克隆需明确处理身份；serverInstanceId 仍每次启动变化。持久标识不等于加密身份凭据。
 - API 每个响应 meta 带 serviceId 与 serverInstanceId；CLI/MCP 核对实际来源并附加本地 target。禁止携带认证跨地址重定向。
 - 会话、游标、租约、操作结果须按 target、serviceId、实例与适用会话理解，不能跨目标复用。进程启动读取配置；编辑 endpoint/身份/凭据后重新启动，不迁移旧状态。
@@ -682,11 +681,11 @@ SerialSessionService通过明确回调接入GUI/文件日志，不依赖mainWind
 
 ## 14. 已决策与待完成项
 
-已决策并落地：单一串口所有者、API + 独立CLI/MCP、用户管理SSH + 回环HTTP、有界历史、租约仲裁、异步操作与有界去重；不承诺设备exactly-once。A要求Node>=22.12，提供未捆绑运行时的便携包；MCP固定2025-06-18并用Node内置模块；B使用safeStorage与本地授权面板。S9已提供固定获批组端口的有限manage和只读serial_capture，不包含任意端口/解码管理。
+已决策并落地：单一串口所有者、API + 独立CLI/MCP、桌面管理动态SSH反向隧道（兼容手动）+ 回环HTTP、有界历史、租约仲裁、异步操作与有界去重；不承诺设备exactly-once。A源码方式要求Node>=22.12，另提供内嵌运行时的独立st；MCP固定2025-06-18；B使用safeStorage与本地授权面板。S9已提供固定获批组端口的有限manage和只读serial_capture，不包含任意端口/解码管理。本次SSH界面未发布，v0.5.0桌面包不包含此增量。
 
 待完成内容分开跟踪：
 
-- **基础代码**：S7B日志读取和S9有限管理/采样已完成；先补L1及管理实机/实际Agent验收。磁盘归档、多主体ACL、免运行时CLI、日志字段等待、稳定USB映射和远程解码管理仍按需后置。
+- **基础代码**：S7B日志读取、S9有限管理/采样及桌面SSH自动端口已实现；先补L1、自动SSH和管理实机/实际Agent验收。磁盘归档、多主体ACL、日志字段等待、稳定USB映射和远程解码管理仍按需后置。
 - **实机验收**：两个真实服务路由、错误目标、SSH/设备故障、受控写入/接管与完整 GUI/高吞吐。
 - **Agent/交付验收**：选定实际 MCP 客户端；Node >=22.12、Windows/Linux 目标平台和 B 桌面安装包。
 - **后续调优依据**：真实吞吐和慢读结果；在明确设备/指令上验证响应条件，设备业务成功规则不硬编码到通用 API。

@@ -37,7 +37,7 @@ test('standalone bundle is restricted to the client allowlist and boots away fro
   const directory = temporary(t), file = path.join(directory, 'bundle.cjs');
   const text = bundle(); fs.writeFileSync(file, text);
   assert.equal(CLIENTS.length, 11);
-  for (const name of ['api-server.js', 'serial-session-service.js', 'node_modules/', 'management-service.js']) assert(!text.includes(name), name);
+  for (const name of ['api-server.js', 'serial-session-service.js', 'node_modules/', 'management-service.js', 'ssh-tunnel.js', "require('ssh2')"]) assert(!text.includes(name), name);
   assert.throws(() => workspacePath(path.resolve(ROOT, '..', 'outside-build')), /inside the workspace/);
   const result = spawnSync(process.execPath, [file, '--help'], { cwd: directory, encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
   assert.equal(result.status, 0, result.stderr); assert.equal(result.stderr, '');

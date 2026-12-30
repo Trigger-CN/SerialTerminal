@@ -6,11 +6,15 @@ const { randomUUID, randomBytes } = require('node:crypto');
 const { SerialHistory } = require('../serial/serial-history');
 const { createApiServer } = require('./api-server');
 const { apiError, integer } = require('./api-contract');
+const { createSshTunnel } = require('./ssh-tunnel');
 
-function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGroups, getControl = () => null, getSessions = () => [], getSerialService = () => null, listPorts, projectionHistory }) {
+function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGroups, getControl = () => null, getSessions = () => [], getSerialService = () => null, listPorts, projectionHistory, confirmSshHost, chooseSshKey, createTunnel = createSshTunnel }) {
   const history = new SerialHistory();
   const identityPath = path.join(userData, 'remote-api-identity.json');
-  let identity, api, status = { enabled: false }, changing = false, generation = 0;
+  let identity, api, status = { enabled: false }, changing = false, generation = 0, stopping = 0;
+  const tunnel = createTunnel({ hostFile: path.join(userData, 'remote-ssh-hosts.json'), confirmHost: confirmSshHost,
+    allowPort: port => { if (!api) throw apiError('SERVICE_STOPPING', 'API is disabled'); return api.allowForwardedPort(port); } });
+  let tunnelStarting = false, tunnelStopping = false;
   function assertLocal(event) {
     if (event.sender !== getWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) throw apiError('FORBIDDEN', 'Main window access required', 403);
   }
@@ -38,9 +42,23 @@ function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGro
     history.prune();
     const projections = projectionHistory ? [...history.sessions.values()].flatMap(session =>
       projectionHistory.list(session.id).map(projection => ({ ...projection, groupId: session.groupId }))) : [];
-    return { ...status, projections, groups: getGroups().map(g => ({ id: g.id, name: g.name || g.title || g.id, portPath: g.portPath })),
+    return { ...status, ssh: tunnel.snapshot(), projections, groups: getGroups().map(g => ({ id: g.id, name: g.name || g.title || g.id, portPath: g.portPath })),
       sessions: getSessions().filter(s => (s.port?.isOpen && !s.cleanupComplete) || s.remoteManagement).map(s => ({
         groupId: s.groupId, sessionId: s.remoteSessionId, portPath: s.portPath, managing: !!s.remoteManagement, control: getControl()?.snapshot(s.groupId) })) };
+  });
+  ipcMain.handle('remote-ssh-key-file', async event => { assertLocal(event); return chooseSshKey ? chooseSshKey() : null; });
+  ipcMain.handle('remote-ssh-start', async (event, options) => {
+    assertLocal(event);
+    if (changing || stopping || tunnelStarting || tunnelStopping) throw apiError('BUSY', 'SSH connection is changing');
+    if (!api || !status.enabled) throw apiError('INVALID_ARGUMENT', 'Enable the API first');
+    tunnelStarting = true;
+    try { return await tunnel.start(options, status); } finally { tunnelStarting = false; }
+  });
+  ipcMain.handle('remote-ssh-stop', async event => {
+    assertLocal(event);
+    if (tunnelStopping) throw apiError('BUSY', 'SSH connection is stopping');
+    tunnelStopping = true;
+    try { await tunnel.stop(); } finally { tunnelStopping = false; }
   });
   ipcMain.handle('remote-api-token', event => { assertLocal(event); return loadIdentity(); });
   ipcMain.handle('remote-api-rotate-token', event => {
@@ -54,7 +72,7 @@ function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGro
   });
   ipcMain.handle('remote-api-start', async (event, options = {}) => {
     assertLocal(event);
-    if (changing || api) throw apiError('BUSY', 'Disable the existing API before reconfiguring', 409);
+    if (changing || stopping || api) throw apiError('BUSY', 'Disable the existing API before reconfiguring', 409);
     changing = true;
     const startedGeneration = generation;
     try {
@@ -81,9 +99,12 @@ function createRemoteService({ ipcMain, safeStorage, userData, getWindow, getGro
     } finally { changing = false; }
   });
   async function stop() {
-    generation++;
-    if (api) { const current = api; api = null; await current.stop(); }
+    generation++; stopping++;
+    const current = api; api = null;
     status = { enabled: false };
+    try {
+      try { await tunnel.stop(); } finally { if (current) await current.stop(); }
+    } finally { stopping--; }
   }
   ipcMain.handle('remote-api-stop', async event => {
     assertLocal(event);

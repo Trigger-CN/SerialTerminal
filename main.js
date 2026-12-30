@@ -3192,6 +3192,16 @@ const logCodecService = createLogCodecService({
 
 const remoteService = createRemoteService({
   ipcMain, safeStorage, userData: app.getPath('userData'), getWindow: () => mainWindow,
+  confirmSshHost: async ({ host, port, fingerprint }) => {
+    const result = await dialog.showMessageBox(mainWindow, { type: 'question', title: tr('remote.sshTrustTitle'),
+      message: tr('remote.sshTrustMessage', { host, port }), detail: `${fingerprint}\n\n${tr('remote.sshTrustHint')}`,
+      buttons: [tr('remote.sshTrustReject'), tr('remote.sshTrustAccept')], defaultId: 0, cancelId: 0, noLink: true });
+    return result.response === 1;
+  },
+  chooseSshKey: async () => {
+    const result = await dialog.showOpenDialog(mainWindow, { title: tr('remote.sshKeyFile'), properties: ['openFile'] });
+    return result.canceled ? null : result.filePaths[0];
+  },
   getGroups: () => currentConfig.serialGroups || [], getControl: () => serialControl,
   getSerialService: () => serialService, listPorts: () => SerialPort.list(),
   getSessions: () => [...serialSessions.values()], projectionHistory: logCodecService.projectionHistory

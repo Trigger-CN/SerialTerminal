@@ -20,9 +20,26 @@ function mountRemotePanel(root, ipcRenderer, tr) {
           <p id="remote-settings-hint" class="remote-hint" data-i18n="remote.connectionHint"></p>
           <div class="app-settings-grid">
             <label><span data-i18n="remote.apiPort"></span><input class="remote-port" type="number" value="17321" min="1024" max="65535"><small data-i18n="remote.serverHint"></small></label>
-            <label><span data-i18n="remote.forwardedPort"></span><input class="remote-forwarded" type="number" value="17322" min="1024" max="65535"><small data-i18n="remote.clientHint"></small></label>
+            <label><span data-i18n="remote.sshManualPort"></span><input class="remote-forwarded" type="number" value="17322" min="1024" max="65535"><small data-i18n="remote.sshManualHint"></small></label>
           </div>
           <pre class="remote-status" data-i18n-aria-label="remote.statusLabel"></pre>
+        </section>
+        <section class="app-settings-section" aria-labelledby="remote-ssh-title">
+          <div class="app-settings-section-heading"><h3 id="remote-ssh-title" data-i18n="remote.sshTitle"></h3><span class="remote-ssh-state" role="status"></span></div>
+          <p class="remote-hint" data-i18n="remote.sshHint"></p>
+          <div class="app-settings-grid">
+            <label><span data-i18n="remote.sshHost"></span><input class="remote-ssh-host" type="text" autocomplete="off" spellcheck="false"></label>
+            <label><span data-i18n="remote.sshPort"></span><input class="remote-ssh-port" type="number" value="22" min="1" max="65535"></label>
+            <label><span data-i18n="remote.sshUser"></span><input class="remote-ssh-user" type="text" autocomplete="off" spellcheck="false"></label>
+            <label><span data-i18n="remote.sshTarget"></span><input class="remote-ssh-target" type="text" autocomplete="off" spellcheck="false"><small data-i18n="remote.sshTargetHint"></small></label>
+            <label><span data-i18n="remote.sshAuth"></span><select class="remote-ssh-auth"><option value="password" data-i18n="remote.sshPasswordAuth"></option><option value="key" data-i18n="remote.sshKeyAuth"></option></select></label>
+            <label class="remote-ssh-password-row"><span data-i18n="remote.sshPassword"></span><input class="remote-ssh-password" type="password" autocomplete="off"></label>
+            <label class="remote-ssh-key-row" hidden><span data-i18n="remote.sshKeyFile"></span><div class="remote-ssh-key-picker"><input class="remote-ssh-key" readonly><button type="button" class="secondary remote-ssh-browse" data-i18n="remote.sshBrowse"></button></div></label>
+            <label class="remote-ssh-passphrase-row" hidden><span data-i18n="remote.sshPassphrase"></span><input class="remote-ssh-passphrase" type="password" autocomplete="off"></label>
+          </div>
+          <div class="remote-ssh-actions"><button type="button" class="remote-ssh-connect" data-i18n="remote.sshConnect"></button><button type="button" class="secondary remote-ssh-disconnect" data-i18n="remote.sshDisconnect"></button></div>
+          <pre class="remote-ssh-details"></pre>
+          <div class="remote-ssh-command-row" hidden><label><span data-i18n="remote.sshCommand"></span><textarea class="remote-ssh-command" readonly spellcheck="false" data-i18n-aria-label="remote.sshCommand"></textarea></label><button type="button" class="secondary remote-ssh-copy" data-i18n="remote.sshCopy"></button><p class="remote-hint" data-i18n="remote.sshCommandHint"></p></div>
         </section>
         <section class="app-settings-section" aria-labelledby="remote-permissions-title">
           <div class="app-settings-section-heading"><h3 id="remote-permissions-title" data-i18n="remote.permissionsTitle"></h3><span data-i18n="remote.permissionsHint"></span></div>
@@ -68,7 +85,8 @@ function mountRemotePanel(root, ipcRenderer, tr) {
   let refreshTimer, displayGeneration = 0, lastState, messageState;
   let optionTexts = [], controlTexts = [];
   const hideSecret = () => { get('.remote-secret').value = ''; get('.remote-secret').hidden = true; };
-  const modal = createAppDialog({ root: dialog, document, onHide: () => { displayGeneration++; clearInterval(refreshTimer); hideSecret(); } });
+  const clearSshSecrets = () => { get('.remote-ssh-password').value = ''; get('.remote-ssh-passphrase').value = ''; };
+  const modal = createAppDialog({ root: dialog, document, onHide: () => { displayGeneration++; clearInterval(refreshTimer); hideSecret(); clearSshSecrets(); } });
   function setMessage(key, params) {
     messageState = key ? { key, params } : null;
     message.textContent = key ? label(key, params) : '';
@@ -81,8 +99,32 @@ function mountRemotePanel(root, ipcRenderer, tr) {
     get('.remote-service-state').textContent = label(state.enabled ? 'enabled' : 'disabled');
     get('.remote-service-state').classList.toggle('enabled', state.enabled);
     get('.remote-status').textContent = state.enabled
-      ? `${label('permissionsSummary', { control: label(state.controlGroups?.length ? 'controlAllowed' : 'controlDenied'), write: label(state.writeGroups?.length ? 'writeAllowed' : 'writeDenied'), groups: state.manageGroups?.length || 0, projections: state.logPublications?.length || 0 })}\n${state.endpoint}\n${label('serviceId')}: ${state.serviceId}\n${label('instanceId')}: ${state.serverInstanceId}\nSSH: -L 127.0.0.1:${state.forwardedPort}:127.0.0.1:${new URL(state.endpoint).port}`
+      ? `${label('permissionsSummary', { control: label(state.controlGroups?.length ? 'controlAllowed' : 'controlDenied'), write: label(state.writeGroups?.length ? 'writeAllowed' : 'writeDenied'), groups: state.manageGroups?.length || 0, projections: state.logPublications?.length || 0 })}\n${state.endpoint}\n${label('serviceId')}: ${state.serviceId}\n${label('instanceId')}: ${state.serverInstanceId}`
       : label('disabledHint');
+  }
+  function renderSsh(state) {
+    const ssh = state.ssh || { state: 'idle' };
+    const active = !['idle', 'error'].includes(ssh.state);
+    const states = { idle: 'sshIdle', connecting: 'sshConnecting', verifying: 'sshVerifying', forwarding: 'sshForwarding', connected: 'sshConnected', disconnecting: 'sshDisconnecting', error: 'sshError' };
+    const errors = { SSH_CONNECT_TIMEOUT: 'sshTimeout', SSH_AUTH_FAILED: 'sshAuthFailed', SSH_CONNECTION_FAILED: 'sshConnectFailed', SSH_DISCONNECTED: 'sshLost', SSH_FORWARD_FAILED: 'sshForwardFailed', SSH_HOST_KEY_CHANGED: 'sshHostChanged', SSH_HOST_KEY_REJECTED: 'sshHostRejected', SSH_HOST_STORE_INVALID: 'sshHostStoreInvalid' };
+    get('.remote-ssh-state').textContent = label(states[ssh.state] || 'sshError');
+    const details = [];
+    if (ssh.host) details.push(`${ssh.username}@${ssh.host}:${ssh.sshPort}`);
+    if (ssh.fingerprint) details.push(ssh.fingerprint);
+    if (ssh.remotePort) details.push(`${label('sshAllocatedPort')}: ${ssh.remotePort}`, ssh.endpoint, `${label('serviceId')}: ${ssh.serviceId}`, `${label('instanceId')}: ${ssh.serverInstanceId}`);
+    if (ssh.errorCode) details.push(label(errors[ssh.errorCode] || 'sshConnectFailed'));
+    get('.remote-ssh-details').textContent = details.join('\n');
+    get('.remote-ssh-command-row').hidden = ssh.state !== 'connected';
+    get('.remote-ssh-command').value = ssh.state === 'connected' ? ssh.command || '' : '';
+    get('.remote-ssh-connect').disabled = !state.enabled || active;
+    get('.remote-ssh-disconnect').disabled = ssh.state === 'idle' || ssh.state === 'disconnecting';
+    for (const selector of ['host', 'port', 'user', 'target', 'auth', 'password', 'key', 'browse', 'passphrase']) get(`.remote-ssh-${selector}`).disabled = active;
+  }
+  function renderAuth() {
+    const key = get('.remote-ssh-auth').value === 'key';
+    get('.remote-ssh-password-row').hidden = key;
+    get('.remote-ssh-key-row').hidden = !key;
+    get('.remote-ssh-passphrase-row').hidden = !key;
   }
   function refreshLanguage() {
     for (const node of form.querySelectorAll('[data-i18n]')) node.textContent = tr(node.dataset.i18n);
@@ -90,7 +132,7 @@ function mountRemotePanel(root, ipcRenderer, tr) {
     for (const node of form.querySelectorAll('[data-i18n-aria-label]')) node.setAttribute('aria-label', tr(node.dataset.i18nAriaLabel));
     for (const update of optionTexts) update();
     for (const update of controlTexts) update();
-    if (lastState) renderService(lastState);
+    if (lastState) { renderService(lastState); renderSsh(lastState); }
     if (messageState) message.textContent = label(messageState.key, messageState.params);
   }
   async function refresh() {
@@ -120,6 +162,9 @@ function mountRemotePanel(root, ipcRenderer, tr) {
     if (!(state.projections || []).length) optionTexts.push(() => { projections.textContent = label('noProjections'); });
     for (const update of optionTexts) update();
     renderService(state);
+    renderSsh(state);
+    get('.remote-port').disabled = state.enabled; get('.remote-forwarded').disabled = state.enabled;
+    if (state.enabled) { get('.remote-port').value = new URL(state.endpoint).port; get('.remote-forwarded').value = state.forwardedPort; }
     renderControls(state);
     get('.remote-enable').disabled = state.enabled;
     get('.remote-disable').disabled = !state.enabled;
@@ -150,7 +195,10 @@ function mountRemotePanel(root, ipcRenderer, tr) {
     if (!(state.sessions || []).length) controlTexts.push(() => { list.textContent = label('noSessions'); });
     for (const update of controlTexts) update();
   }
-  async function updateControls() { renderControls(await ipcRenderer.invoke('remote-api-status')); }
+  async function updateControls() {
+    lastState = await ipcRenderer.invoke('remote-api-status');
+    renderControls(lastState); renderService(lastState); renderSsh(lastState);
+  }
   async function action(fn) {
     setMessage();
     try { await fn(); } catch (error) { setMessage('actionFailed', { error: error.message }); }
@@ -181,6 +229,27 @@ function mountRemotePanel(root, ipcRenderer, tr) {
     await ipcRenderer.invoke('remote-api-rotate-token'); hideSecret();
     setMessage('tokenReplaced');
   });
+  get('.remote-ssh-auth').onchange = () => { clearSshSecrets(); renderAuth(); };
+  get('.remote-ssh-browse').onclick = () => action(async () => {
+    const file = await ipcRenderer.invoke('remote-ssh-key-file');
+    if (file) get('.remote-ssh-key').value = file;
+  });
+  get('.remote-ssh-connect').onclick = () => action(async () => {
+    const options = { host: get('.remote-ssh-host').value, port: Number(get('.remote-ssh-port').value), username: get('.remote-ssh-user').value,
+      target: get('.remote-ssh-target').value, auth: get('.remote-ssh-auth').value, password: get('.remote-ssh-password').value,
+      keyFile: get('.remote-ssh-key').value, passphrase: get('.remote-ssh-passphrase').value };
+    const pending = ipcRenderer.invoke('remote-ssh-start', options);
+    clearSshSecrets();
+    delete options.password; delete options.passphrase;
+    void updateControls().catch(() => {});
+    try { await pending; } finally { await updateControls(); }
+  });
+  get('.remote-ssh-disconnect').onclick = () => action(async () => { await ipcRenderer.invoke('remote-ssh-stop'); await updateControls(); });
+  get('.remote-ssh-copy').onclick = () => action(async () => {
+    if (lastState?.ssh?.state !== 'connected' || !get('.remote-ssh-command').value) return;
+    await navigator.clipboard.writeText(get('.remote-ssh-command').value); setMessage('sshCopied');
+  });
+  renderAuth();
   get('.remote-close').onclick = () => modal.hide();
   refreshLanguage();
   return { refreshLanguage };

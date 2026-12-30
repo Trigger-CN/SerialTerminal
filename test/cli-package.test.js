@@ -37,6 +37,7 @@ test('portable archive contains only allowlisted clients and works extracted awa
   assert.equal(fs.existsSync(path.join(clientDirectory, 'src/remote/logs-client.js')), true);
   assert.equal(fs.existsSync(path.join(clientDirectory, 'src/remote/capture-client.js')), true);
   assert.equal(fs.existsSync(path.join(clientDirectory, 'src/remote/management-service.js')), false);
+  assert.equal(fs.existsSync(path.join(clientDirectory, 'src/remote/ssh-tunnel.js')), false);
   const aiGuide = fs.readFileSync(path.join(clientDirectory, 'docs/REMOTE_AGENT_SERVER_AI_TEST.md'), 'utf8');
   for (const text of ['serial_capture', 'serial_list_groups', 'serial_open_port', 'serial_configure_port', 'SERIALTERMINAL_LAB_TOKEN', 'mcpServers', 'physicalSettled']) assert(aiGuide.includes(text), text);
   for (const file of Object.keys(manifest.files).filter(name => name.endsWith('.md'))) {

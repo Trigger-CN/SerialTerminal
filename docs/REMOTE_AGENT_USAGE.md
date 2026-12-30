@@ -7,7 +7,7 @@
 ## 1. B：启用串口终端 API
 
 1. 启动 SerialTerminal，在左侧栏 **设置** 标签页顶部点击 **Remote Agent / 远程访问**。
-2. 设置 B API 端口（默认 17321）、A 转发端口（默认 17322）。
+2. 设置 B API 端口（默认17321）；使用下方自动 SSH 时，“手动 SSH 转发端口（高级）”保持不变，仅外部手动隧道需填写该字段。
 3. 勾选读取组；控制租约、发送、远程开关/重配分别批准。发送与管理组均须有读取/控制授权，但管理不要求发送授权。管理只准操作启用时该组已在B本地选定的端口，先在主界面选端口再勾选。打开可能触发设备复位，重配会断开重连。共享令牌持有者权限相同，当前不是多主体ACL。解码日志仍按第12节先本地解码并批准准确投影。
 4. 点击启用，核对READ、CONTROL、WRITE、MANAGE组数、LOGS投影数及endpoint/serviceId/实例。不勾管理或投影时对应能力默认关闭；API启用后授权集合固定。
 5. 显示访问令牌，将其通过已授权的安全方式提供给A。不要提交到仓库、普通target配置或对话日志。关闭面板会清除令牌文本显示。
@@ -20,6 +20,19 @@ serviceId 和加密令牌保存在用户数据目录独立文件 `remote-api-ide
 撤销凭据：先停用 API，点击“撤销旧令牌 / Replace token”，再向合法客户端分发新令牌并重新启用。serviceId 保持不变，旧令牌不再有效。当前无法单独撤销某一个客户端。
 
 ## 2. A：建立 SSH 隧道
+
+### 推荐：由 B 的 Remote Agent 窗口连接 A
+
+包含新 SSH 界面的 B 版本可在启用 API 后填写 A 的 SSH 地址、端口和自己的账号，选密码/私钥并连接；首连独立核对服务器 SHA256 指纹后明确批准。SSH 自动分配 A 回环端口，B 显示端点、服务/实例 ID 和可复制的 `./st setup … && ./st … check --json` 命令。A 已有st时直接粘贴到该账号的终端，隐藏输入API令牌，自动保存配置并检查，无需手工建JSON或规划端口。详见[服务器测试指南第3节](REMOTE_AGENT_SERVER_AI_TEST.md#3-复用或建立-ssh-隧道)。
+
+关闭窗口保活；断开/停API/退出会清除连接命令，无自动重连或串口操作重放。重连可能分配新端口，重新复制命令并重启既有MCP，核对实例/会话，不迁移旧租约。多B的服务分别用target/凭据识别；服务器用户共享TCP端口空间，回环不等于仅该账号可访问。SSH密码/私钥口令不落盘，API令牌仍由A端输入并保存在受限文件。
+
+此界面增量未发布，旧v0.5.0桌面包不包含；只换st不会升级B。A仍需既有SSH服务/账号且允许动态回环远程转发，应用不安装或修改它们。无SSH agent/MFA/跳板链支持。
+
+### 高级：外部手动隧道
+
+以下示例仅适用于由用户或既有进程管理器维护的固定端口隧道；不要与自动SSH重复启用。
+
 
 前提：B 有已配置、可访问的 SSH 服务与账号；核对主机密钥指纹，按既有 SSH 流程认证。示例：
 
@@ -39,7 +52,7 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 
 多个 B 使用不同 A 本地端口，如 lab-b 使用 17323；在各 B 面板中填写对应端口。每个 B 保持自己的 17321 也可以。
 
-应用不安装 SSH、不修改防火墙、不管理 SSH 密码或隧道。仅允许通过配置的回环 Host，拒绝浏览器 Origin，所有 API 请求都需要 bearer 令牌。
+应用不安装 SSH 或修改防火墙；可选自动隧道由 B 窗口管理，外部手动隧道由部署者维护。仅允许通过精确批准的回环 Host，拒绝浏览器 Origin，所有 API 请求都需要 bearer 令牌。
 
 ## 3. A：配置多个目标
 
@@ -47,7 +60,7 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 
 ### 推荐：由工具初始化，不手改文件
 
-在AI端终端执行 `node cli/st.js setup`，独立版直接 `./st`：默认回环17322、隐藏输入令牌、首次核对B身份后自动生成配置/私密凭据并登记默认lab；随后 `./st check --json`。独立 `--settoken TOKEN` 也走此流程，参数仍有历史/进程泄露风险。非交互首次用 `setup --endpoint URL --service-id ID --token-stdin`；--service-id来自B而非自动信任。旧身份不静默更换。
+优先执行 B 窗口复制的 setup/check 命令，使用其实际动态地址和默认 `st-服务ID` 或所填别名；已经配置成功无需再执行本段。外部手动隧道可在AI端终端执行 `node cli/st.js setup`，独立版 `./st`：默认回环17322、隐藏输入令牌、首次核对B身份后自动生成配置/私密凭据及默认lab，随后 `./st check --json`。独立 `--settoken TOKEN` 也走此流程，参数仍有历史/进程泄露风险。非交互首次用 `setup --endpoint URL --service-id ID --token-stdin`；--service-id来自B而非自动信任。旧身份不静默更换。
 
 配置缺失/模板tokenEnv/混填引用由setup处理，已有配置受限备份后原子切换，仅更新选定目标；自动随机新凭据名，不覆盖旧凭据。再次setup即轮换，不用手改文件名。失败联网/确认不激活配置；并发修改时拒绝。默认配置为当前目录targets.json，--config/环境变量优先。MCP仍显式--target且不提示。下文JSON及credentials set是**高级手工/离线兼容参考**，不是入门必需步骤。
 

@@ -3873,6 +3873,17 @@ input[type="color"] {
 
 .remote-dialog .app-settings-section-heading { flex-wrap: wrap; gap: 4px 16px; }
 
+.remote-ssh-actions, .remote-ssh-key-picker { display: flex; gap: 8px; margin-top: 10px; }
+.remote-ssh-key-picker { margin-top: 0; }
+.remote-ssh-key-picker input { min-width: 0; flex: 1; }
+.remote-ssh-key-picker button { flex-shrink: 0; }
+.remote-ssh-details { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.remote-ssh-details:empty { display: none; }
+.remote-ssh-command-row { margin-top: 12px; }
+.remote-ssh-command-row > label { display: grid; gap: 6px; font-size: 12px; }
+.remote-dialog .remote-ssh-command { width: 100%; min-height: 86px; resize: vertical; font-family: Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.remote-ssh-copy { margin: 8px 0; }
+
 @media (max-width: 680px) {
     .app-settings-grid, .remote-permissions { grid-template-columns: 1fr; }
     .app-settings-body { padding: 0 14px; }

@@ -1,5 +1,12 @@
 # 远程 Agent 接入开发计划：SSH + API + CLI/MCP
 
+本次增量：Remote Agent 窗口已实现桌面管理的 SSH 动态反向隧道，密码/私钥、首连独立指纹确认、精确 Host 授权/撤销、显示分配端口和无令牌 setup/check 命令。关闭窗口保活，停用 API/退出断开，无自动重连/服务器 daemon。此增量尚未发布，v0.5.0桌面包不含此界面。下列旧阶段结果保留为历史证据，不代表本次验收。
+
+- [x] 合成测试：当前SSH相关65/65通过（Windows/Node22.24.0），含真实loopback SSH密码/签名私钥、两独立API动态端口、CLI setup等价调用及误连身份拒绝；不连接外部服务器。
+- [x] 最终源码回归1179/1179，0失败/取消/跳过；客户端打包专项4/4（解包运行、文档链接、排除桌面SSH模块/依赖）；11个改动JS语法与diff检查通过。均在Windows/Node22.24.0，不代表新桌面安装包或Linux实机验收。
+- [x] 隔离Electron加载实际页面/Remote Panel，mock API/SSH IPC；7语言×3视口共21例通过，无横向溢出、凭据清空、关窗保活、断开清命令。已查看中文桌面/德文窄屏截图；不等于原生指纹对话框和真实SSH服务验收。
+- [ ] 新版桌面安装包及真实双机OpenSSH：核对指纹、动态端口、复制命令、断线/重连、双B/多账号和错误密钥/转发拒绝，见[服务器验收指南](REMOTE_AGENT_SERVER_AI_TEST.md#31-自动-ssh-新增验收清单)。
+
 状态核对基线：`0769fd3` 的管理/采样及服务器AI测试包。已实现API/MCP固定获批端口的打开/关闭/参数重配与GUI同步，以及MCP serial_capture紧凑有界采样；原有CLI、审计、逐投影logs保持。用户已通过反向SSH raw/text持续观测，并报告服务器CLI读日志、API关闭/重开COM8通过；不能据此勾选实际MCP、写入应答、重配或故障恢复。第16节按用户澄清修正为通用透明串口工具路线，不要求设备启动规则或特定AI运行环境。
 
 ### 当前进度与证据
@@ -37,9 +44,9 @@
 - [解码功能使用说明](LOG_CODEC_USAGE.md)：已实现的解码能力及已验证范围。
 - 本文：工作拆分、依赖、实施顺序、交付物与验收门槛。契约变更同时更新对应设计文档，不在多份文档维护不同接口定义。
 
-首版约束：B 的 GUI 运行，API 仅回环监听，SSH 隧道由用户或既有进程管理器维护；默认附着 GUI 已打开的授权会话。CLI 与桌面应用是独立程序，共享客户端契约；A 不要求安装 Electron、serialport、node-pty、Python 或 ELF 资源。
+当前约束：B 的 GUI 运行，API 仅回环监听；可在 B 窗口显式建立到 A 的动态 SSH 反向隧道，也可复用外部手动隧道。默认附着 GUI 已打开的授权会话。CLI 与桌面应用是独立程序，共享客户端契约；A 不要求安装 Electron、serialport、node-pty、ssh2、Python 或 ELF 资源。
 
-不做网络扫描、自动选设备、自动SSH/防火墙、公网中继、远程脚本/ELF管理。应用户需求，远程串口管理从后置转为S9，限B本地批准的组与固定端口，管理不含解码配置或任意路径。HTTPS/WSS、远程HTTP MCP、后台服务和日志字段等待仍另立任务。
+不做网络扫描、自动选设备、自动安装/修改SSH或防火墙、公网中继、服务器注册daemon、远程脚本/ELF管理。应用户需求，远程串口管理从后置转为S9，限B本地批准的组与固定端口，管理不含解码配置或任意路径。HTTPS/WSS、远程HTTP MCP、后台服务和日志字段等待仍另立任务。
 
 ## 2. 里程碑和依赖
 
@@ -76,8 +83,8 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    Client["A：CLI / 固定目标 MCP"] --> T1["target lab-a<br/>127.0.0.1:17322"]
-    Client --> T2["target lab-b<br/>127.0.0.1:17323"]
+    Client["A：CLI / 固定目标 MCP"] --> T1["target lab-a<br/>127.0.0.1:分配端口P1"]
+    Client --> T2["target lab-b<br/>127.0.0.1:分配端口P2"]
     T1 -->|"SSH 隧道一"| A["B1：serviceId terminal-a"]
     T2 -->|"SSH 隧道二"| B["B2：serviceId terminal-b"]
     A --> AS["sessionId → COM3"]
@@ -87,7 +94,7 @@ flowchart LR
 | 标识 | 定义 | 变更行为 |
 | --- | --- | --- |
 | target | A 本地配置别名，指向 endpoint、凭据引用和预期 serviceId | 只是客户端路由名，重命名不改变服务身份 |
-| SSH 主机密钥 | SSH 层核对 B 主机身份 | 异常需调查，不能自动忽略 |
+| SSH 主机密钥 | 自动反向方式由 B 核对 A 的 SSH 身份；手动正向方式由 A 核对 B | 独立指纹核对，异常需调查，不能自动忽略 |
 | serviceId | B 本地服务配置首次创建时生成并持久保存的随机标识 | 普通重启不变；重置配置/克隆环境需显式处理身份 |
 | serverInstanceId | API 本次启动身份 | 每次 API 启动变化；旧游标和网络去重/操作入口失效，仍连接的串口及其 raw 历史不因此重建 |
 | sessionId | 某次物理连接身份 | 重连生成新值，即使端口仍叫 COM3 |
@@ -117,7 +124,7 @@ serviceId 是错误路由检查，不能代替加密身份认证。复制 B 的�
 ```
 
 - CLI 使用 `--target`，无参数时只允许用户显式设置的 defaultTarget；没有默认值就报 TARGET_REQUIRED，不根据目标数量或最近一次使用推断。
-- 当前仅支持配置文件目标；临时 `--endpoint`、target 增删/登记命令与自动发现尚未实现。
+- 日常使用 setup（包括 B 窗口复制命令）登记/更新目标并验证身份；--endpoint/--service-id仅初始化入口可用，普通操作不能临时切换路由。无自动发现。
 - 首次登记由人核对 SSH 主机与 capabilities 返回的服务身份。非交互 Agent 不能自动信任陌生 serviceId。
 - 后续每次客户端建立连接/恢复时检查 serviceId 和 serverInstanceId；服务身份不符停止操作，尤其不能自动重新申请控制权。
 - API 每个响应 meta 包含 serviceId、serverInstanceId；客户端核对来源，CLI/MCP 再附加本地 target。target 不是服务端认证参数。

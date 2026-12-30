@@ -10,7 +10,7 @@ const { createDialogDocument } = require('./app-dialog-fixture');
 const { t, translations } = require('../src/common/i18n');
 
 function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-only', serviceId: 'synthetic-service' })) {
-  let form, timer, cleared = 0, confirmed = true, language = 'zh-CN', confirmText;
+  let form, timer, cleared = 0, confirmed = true, language = 'zh-CN', confirmText, copied;
   const dom = createDialogDocument();
   const elements = new Map(), nodes = [], calls = [];
   class Element extends dom.Element {
@@ -31,7 +31,7 @@ function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-
     }
     set innerHTML(html) {
       this.html = html;
-      for (const [, tag, attributes] of html.matchAll(/<(button|section|input|textarea|div|p|pre|span|h2|h3|small|legend)\b([^>]*)>/g)) {
+      for (const [, tag, attributes] of html.matchAll(/<(button|section|input|textarea|select|option|label|div|p|pre|span|h2|h3|small|legend)\b([^>]*)>/g)) {
         const element = new Element(tag), classes = /class="([^"]*)"/.exec(attributes)?.[1]?.split(' ') || [];
         for (const name of classes) elements.set('.' + name, element);
         const id = /\bid="([^"]*)"/.exec(attributes)?.[1]; if (id) elements.set('#' + id, element);
@@ -40,7 +40,7 @@ function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-
           element.dataset[name.replace(/-([a-z])/g, (_, char) => char.toUpperCase())] = value;
         }
         nodes.push(element);
-        element.value = /value="([^"]*)"/.exec(attributes)?.[1] || '';
+        element.value = /value="([^"]*)"/.exec(attributes)?.[1] || (classes.includes('remote-ssh-auth') ? 'password' : '');
         element.hidden = /\bhidden\b/.test(attributes);
       }
     }
@@ -48,17 +48,21 @@ function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-
   let state = { enabled: false, groups: [{ id: 'a', name: '<Group A>', portPath: 'SYNTHETIC' }, { id: 'b', name: 'Group B' }], sessions: [], projections: [], ...initial };
   const get = selector => elements.get(selector);
   const ipc = { invoke: async (channel, options) => {
-    calls.push([channel, options]);
+    calls.push([channel, options ? { ...options } : options]);
     if (channel === 'remote-api-status') return state;
     if (channel === 'remote-api-start') { state = { ...state, ...options, authorizedGroups: options.groups, groups: state.groups, enabled: true, endpoint: 'http://127.0.0.1:17321/api/v1', serviceId: 'synthetic-service', serverInstanceId: 'synthetic-instance' }; return; }
     if (channel === 'remote-api-stop') { state = { ...state, enabled: false }; return; }
     if (channel === 'remote-api-token') return tokenResponse();
+    if (channel === 'remote-ssh-start') { state.ssh = { state: 'connected', host: options.host, sshPort: options.port, username: options.username, remotePort: 43210, command: './st setup --service-id synthetic-service', serviceId: 'synthetic-service', serverInstanceId: 'synthetic-instance' }; return state.ssh; }
+    if (channel === 'remote-ssh-stop') { state.ssh = { state: 'idle' }; return; }
+    if (channel === 'remote-ssh-key-file') return '/synthetic/key';
     if (channel === 'serial-control-local') state.sessions[0].control = { mode: 'local', automationPaused: true };
     if (channel === 'serial-control-resume') state.sessions[0].control.automationPaused = false;
   } };
   dom.document.createElement = tag => new Element(tag);
   dom.document.createTextNode = text => ({ textContent: text });
   const context = { module: { exports: {} }, URL, Date, require: name => { assert.equal(name, '../common/app-dialog'); return require('../src/common/app-dialog'); },
+    navigator: { clipboard: { writeText: async text => { copied = text; } } },
     document: dom.document,
     window: { confirm: text => { confirmText = text; return confirmed; } }, setInterval: callback => { timer = callback; return 1; }, clearInterval: () => { cleared++; }
   };
@@ -67,6 +71,7 @@ function fixture(initial = {}, tokenResponse = () => ({ token: 'synthetic-token-
   return { get, calls, html: () => form.html, open: () => get('.remote-open').onclick(),
     inputs: selector => get(selector).children.map(label => label.children[0]), tick: () => timer(), escape: () => dom.document.fire('keydown', { key: 'Escape' }),
     setConfirm: value => { confirmed = value; }, confirmText: () => confirmText, cleared: () => cleared,
+    copied: () => copied, setSsh: ssh => { state.ssh = ssh; },
     setLanguage: value => { language = value; panel.refreshLanguage(); },
     failToken: () => { tokenResponse = () => { throw new Error('<synthetic-error>'); }; } };
 }
@@ -189,7 +194,8 @@ test('Remote enabled summary and empty states follow the current language', asyn
     enabled.setLanguage(language);
     assert.equal(enabled.get('.remote-service-state').textContent, t(language, 'remote.enabled'));
     assert(enabled.get('.remote-status').textContent.includes(t(language, 'remote.controlDenied')));
-    assert.match(enabled.get('.remote-status').textContent, /SSH: -L 127\.0\.0\.1:17322:127\.0\.0\.1:17321/);
+    assert.match(enabled.get('.remote-status').textContent, /synthetic-service/);
+    assert.doesNotMatch(enabled.get('.remote-status').textContent, /SSH: -L/);
   }
 });
 
@@ -207,4 +213,37 @@ test('Remote token messages, native confirmation and error context are localized
   f.setLanguage('fr'); assert.equal(f.get('.remote-message').textContent, t('fr', 'remote.tokenReplaced'));
   f.failToken(); await f.get('.remote-token').onclick();
   f.setLanguage('de'); assert.equal(f.get('.remote-message').textContent, t('de', 'remote.actionFailed', { error: '<synthetic-error>' }));
+});
+
+test('SSH controls pass explicit credentials once, display allocated port and copy a token-free command', async () => {
+  const f = fixture(); await f.open();
+  assert(f.get('.remote-ssh-connect').disabled);
+  await f.get('.remote-enable').onclick();
+  f.get('.remote-ssh-host').value = 'synthetic.example'; f.get('.remote-ssh-user').value = 'alice';
+  f.get('.remote-ssh-password').value = 'synthetic-password';
+  await f.get('.remote-ssh-connect').onclick();
+  const options = f.calls.find(([name]) => name === 'remote-ssh-start')[1];
+  assert.equal(options.password, 'synthetic-password'); assert.equal(options.host, 'synthetic.example');
+  assert.equal(f.get('.remote-ssh-password').value, '');
+  assert.equal(f.get('.remote-ssh-command-row').hidden, false);
+  assert.match(f.get('.remote-ssh-details').textContent, /43210/);
+  await f.get('.remote-ssh-copy').onclick(); assert.equal(f.copied(), './st setup --service-id synthetic-service');
+  assert(!f.copied().includes('synthetic-password'));
+  f.get('.remote-close').onclick(); assert(!f.calls.some(([name]) => name === 'remote-ssh-stop'));
+  await f.open(); await f.get('.remote-ssh-disconnect').onclick();
+  assert.equal(f.get('.remote-ssh-command-row').hidden, true); assert.equal(f.get('.remote-ssh-command').value, '');
+});
+
+test('SSH authentication drafts and translated status clear secrets and stale commands safely', async () => {
+  const f = fixture(); await f.open();
+  f.get('.remote-ssh-password').value = 'secret'; f.get('.remote-ssh-auth').value = 'key'; f.get('.remote-ssh-auth').onchange();
+  assert.equal(f.get('.remote-ssh-password').value, ''); assert(f.get('.remote-ssh-password-row').hidden);
+  assert(!f.get('.remote-ssh-key-row').hidden); await f.get('.remote-ssh-browse').onclick(); assert.equal(f.get('.remote-ssh-key').value, '/synthetic/key');
+  f.get('.remote-ssh-passphrase').value = 'phrase'; f.get('.remote-close').onclick(); assert.equal(f.get('.remote-ssh-passphrase').value, '');
+  await f.open(); f.setSsh({ state: 'error', errorCode: 'SSH_HOST_KEY_CHANGED', host: '<untrusted>' }); await f.tick();
+  for (const language of Object.keys(translations)) {
+    f.setLanguage(language); assert.equal(f.get('.remote-ssh-state').textContent, t(language, 'remote.sshError'));
+    assert(f.get('.remote-ssh-details').textContent.includes(t(language, 'remote.sshHostChanged')));
+    assert.equal(f.get('.remote-ssh-command').value, '');
+  }
 });

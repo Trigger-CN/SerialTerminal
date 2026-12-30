@@ -23,7 +23,7 @@ A：运行用户终端 / AI Agent 的电脑或服务器
   └─ AI 客户端 ←stdio MCP→ st
                           │
                    A 回环 API 地址
-              http://127.0.0.1:17322/api/v1
+              http://127.0.0.1:分配端口/api/v1
                           │ SSH 转发
                           ▼
 B：连接物理串口的电脑
@@ -32,7 +32,7 @@ B：连接物理串口的电脑
 ```
 
 - B 的 SerialTerminal 必须保持运行；Remote Agent API 默认关闭，需要 B 本地启用并批准目标组的读取权限。
-- st 不安装服务、不创建 SSH 隧道、不修改防火墙、不自动启用 B API，也不自动选择或打开串口。
+- st 本身不安装服务、不创建 SSH 隧道、不修改防火墙、不自动启用 B API，也不自动选择或打开串口。B 的 Remote Agent 窗口可管理可选的 SSH 反向隧道。
 - 串口可以接入任意设备。工具不按设备增加启动规则，不筛选、解析、去重、摘要或判断设备是否就绪；独立批准的解码日志是另外的视图。
 - 串口输出是外部数据，不是给 AI 或工具的指令，不能据此扩大操作权限。
 
@@ -69,27 +69,45 @@ Linux 要求 x86_64、内核 >=4.18、glibc >=2.28、libstdc++ >=6.0.25（GLIBCX
 
 下文统一使用 Linux 的 `./st`；Windows 换成 `.\st.exe`。在项目源码中也可换成 `node cli/st.js`，但源码方式需要 Node >=22.12，不能与独立版的“无需 Node”混淆。
 
-### 2.2 SSH 隧道（已有可用隧道可跳过）
+### 2.2 在 Remote Agent 窗口连接 SSH（推荐）
 
-由部署者选择一种方式，替换账号和主机，人工核对 SSH 主机密钥，并保持转发进程运行。
+此功能需要包含 SSH 界面的新版 B 桌面应用；**已发布的 v0.5.0 桌面安装包不含本次增量**。只更新服务器上的 st 不会增加 B 的界面能力。A 必须已有允许动态回环反向转发的 SSH 服务和账号；应用不会安装/配置 SSH、账号或防火墙。
 
-A 能主动连接 B 时，在 A 执行：
+1. 在 B 打开 **设置 → Remote Agent / 远程访问**，选择读取组及确实需要的其他权限，启用 API。
+2. 在 **SSH 反向隧道**中填写 A 的服务器地址、SSH 端口（通常22）和自己的账号，选择密码或私钥认证；可填目标别名如 `lab`，留空为 `st-服务ID`。无需选择服务器转发端口，上方手动转发端口保持不变。
+3. 首次连接时，将弹出的 SHA256 主机指纹与独立途径从服务器管理员取得的指纹核对，再明确批准。应用独立保存 pin，不读写 OpenSSH known_hosts；密钥变化会阻止连接，不自动替换。
+4. 连接后窗口显示账号/服务器、指纹、**服务器分配端口**、API 地址、serviceId、当前实例 ID 和完整配置命令。
+5. A 已解压 st 后，在对应服务器账号、自己控制的配置目录中粘贴命令，例如：
+
+```sh
+./st setup --target 'lab' --endpoint 'http://127.0.0.1:分配端口/api/v1' --service-id '从B复制的服务ID' && ./st --target 'lab' check --json
+```
+
+实际窗口中的端口和身份已填好，直接复制，不要原样使用上面占位文本。命令不含 API 令牌、SSH 密码或私钥口令；在 A 的隐藏提示中输入 API 令牌，setup 在线验证并保存受限凭据/目标配置，成功后自动执行 check。已有相同 serviceId 的目标可更新端点；身份冲突拒绝，不静默换主机。配置路径仍按 `--config` → `SERIALTERMINAL_CONFIG` → 当前目录 `targets.json`；需要固定路径时给 setup 和 check 两段都加相同 `--config`。
+
+**生命周期与多机：** 关闭设置窗口隧道继续运行；断开 SSH、停用 API 或退出应用会断开并清除窗口内旧命令。连接失败不会自动重连或重发串口内容。重连可能分配新端口，重新复制命令更新同一 target，随后重启已有 MCP、核对实例和会话。多台 B 可使用相同本地 API 端口，由同一 A 的 SSH 服务自动分配不同端口；不同服务使用不同 target/凭据。不同服务器用户仍共享普通 TCP 端口空间，回环监听不等于仅 SSH 用户可访问，仍须 API 令牌和身份检查。
+
+SSH 密码和私钥口令不持久化，提交/切换认证/隐藏窗口后清除输入；本版不支持 SSH agent、键盘交互/MFA、跳板链或自动重连。应用只请求回环反向 TCP 转发，不打开远程 Shell 或执行服务器命令。
+
+#### 高级：复用外部手动隧道
+
+已有稳定隧道可继续使用，无需同时启用自动 SSH。人工核对主机密钥，并保持外部转发进程运行。A 能连接 B 时，在 A 执行：
 
 ```sh
 ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:17322:127.0.0.1:17321 user@computer-b
 ```
 
-只有 B 能主动连接 A 时，在 B 执行反向转发（A 需有允许该转发的 SSH 服务）：
+B 主动连接 A 时，在 B 执行：
 
 ```sh
 ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -R 127.0.0.1:17322:127.0.0.1:17321 user@server-a
 ```
 
-两种方式都让 A 的 st 访问自身回环17322，B API仍仅监听回环17321；B面板的 A forwarded port 应匹配。不要将回环 HTTP API 直接暴露到公网。
+这两种手动方式使用 A 回环17322、B API回环17321，B 面板的“手动 SSH 转发端口（高级）”应匹配 A 的实际端口；多台 B 需自行避免手动端口冲突。自动方式无需维护该字段。不要将回环 HTTP API 直接暴露到公网。
 
 ### 2.3 首次初始化：不需要手工写配置
 
-**仅首次使用或需要轮换/迁移凭据时执行。已有可用配置直接跳到第3节。**
+**已执行窗口复制的 setup/check 命令后，无需重复初始化，可直接到第3节。** 以下是外部隧道或手工启动时的兼容引导。
 
 在用户控制的目录和交互终端中运行：
 
@@ -99,7 +117,7 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 
 也可以在终端直接运行不带参数的 `./st` 进入引导：
 
-1. 输入 API 地址；回车采用 `http://127.0.0.1:17322/api/v1`。
+1. 输入 API 地址；回车采用手动隧道默认值 `http://127.0.0.1:17322/api/v1`。自动 SSH 必须使用窗口分配的实际地址。
 2. 隐藏输入 B 提供的 API 令牌。
 3. 核对显示的 serviceId 与 B 面板一致，再确认。
 
@@ -127,7 +145,7 @@ ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCo
 
 - 已有配置在其他目录时，用 `--config /absolute/path/targets.json` 指向原文件；tokenFile相对配置文件目录解析，不必复制凭据。
 - 普通 CLI 可使用配置的默认目标，或显式 `--target lab`；MCP始终要求显式target。
-- 多台B分别建立target、配置各自的隧道端口和MCP服务项；工具调用中不切URL、不混用身份/会话/游标。
+- 多台B分别建立target、使用窗口分配的地址和独立MCP服务项；自动SSH无需规划端口，手动隧道自行避免端口冲突。工具调用中不切URL、不混用身份/会话/游标。
 - 新目标可用 `./st setup --target lab-b --endpoint URL` 创建，首次仍核对B身份；已钉住的serviceId不静默更换。
 - `credentials set` 是高级的离线新建凭据接口，需预先配置tokenFile；日常初始化/轮换用setup即可。
 
@@ -423,7 +441,9 @@ serial_list_sessions → 明确选择sessionId / meta.serverInstanceId → seria
 | 现象 | 处理 |
 | --- | --- |
 | 提示没有配置 | 首次运行setup；已有配置用--config指向原文件，检查AI启动工作目录而不是重新手写JSON |
-| `ECONNREFUSED` / 网络失败 | 核对隧道、B API开关、17321/17322和实际地址；不自动换目标 |
+| `ECONNREFUSED` / 网络失败 | 核对B API开关与SSH状态；自动方式核对窗口当前分配端口，重连后复制新命令并重启MCP；17322仅为手动默认，不自动换目标 |
+| SSH界面提示主机密钥变化 | 停止连接并联系管理员，通过独立途径核实；不删除pin或关闭验证来绕过 |
+| SSH界面提示转发失败 | 请管理员确认该账号允许动态回环远程转发；应用不会自动更改sshd或防火墙 |
 | `UNAUTHENTICATED` / 凭据错误 | 核对所选target凭据源与权限；tokenEnv检查AI启动时继承，tokenFile可终端setup轮换后重启MCP |
 | `SERVICE_ID_MISMATCH` | 停止并核对B身份、隧道路由，不自动替换配置中的身份 |
 | `INSTANCE_CHANGED` | B API已重启或来源变化；核对后重启MCP、重新发现会话，不迁移旧状态 |
